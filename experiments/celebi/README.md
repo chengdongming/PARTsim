@@ -44,9 +44,11 @@ Energy quantities accept integers, decimals, or fraction strings. Results
 use exact integer energy units, which can be divided by `energy_scale`
 to recover input units. `threshold` is the initial **per-core** threshold,
 defaulting to 1 (the paper's Fig. 5 value). Each job's execution window is
-`[release, deadline)`. The replay includes jobs with deadlines within the
-trace, including jobs due at its final boundary. Truncated periods do not
-create right-censored jobs.
+`[release, deadline)`. By default the replay includes jobs with deadlines
+within the trace, including jobs due at its final boundary. To match an
+external experiment, pass an integer `release_cutoff` in the input JSON.
+Every release must occur before that cutoff and every released job's
+deadline must fit within the trace. The full energy trace is still replayed.
 
 Output contains the fixed task-to-core map, both per-job and taskset-level
 deadline results, and per-core energy accounting. `captured_energy` is
@@ -100,6 +102,9 @@ for each method. The existing global AB/AN experiments allow all cores to
 draw from one battery, use the same-slot protocol, and harvest during
 computation. A comparison of these configurations measures the combined
 effects of scheduling, task partitioning and battery management.
+The [four-method suite](../hearts/README.md) uses the same tasksets,
+released jobs and external energy inputs for both Celebi variants,
+GLOBAL-AB and HEARTS.
 
 ## Checks
 

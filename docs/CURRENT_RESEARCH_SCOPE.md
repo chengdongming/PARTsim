@@ -10,7 +10,7 @@ energy floor. Failure to certify is not proof of unschedulability.
 |---|---|
 | Nine strategies (ASAP/ALAP/ST × BLOCK/NONBLOCK/SYNC) | `scripts/run_scheduler_comparison.py`, `scripts/analyze_scheduler_load_cross.py` |
 | AB/AN RTA and paired campaigns | `scripts/run_same_slot_rta.py`, `scripts/run_same_slot_rta_campaign.py` |
-| HEARTS vs global AB/AN, and partitioned vs global AB | `scripts/run_hearts_comparison.py` |
+| Global AB, HEARTS and both Celebi variants on paired inputs | `scripts/run_hearts_comparison.py --suite baselines` |
 | Partitioned Celebi-Offline and Celebi-Online | `scripts/run_celebi_comparison.py` |
 
 The HEARTS comparison adapts window planning to sequential tasks on

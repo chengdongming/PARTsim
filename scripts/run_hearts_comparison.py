@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired HEARTS and partitioned/global ASAP-BLOCK experiments."""
+"""Paired comparisons for HEARTS, Celebi and ASAP-BLOCK."""
 from __future__ import annotations
 
 import argparse
@@ -19,14 +19,18 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from experiments.celebi.replay import Task as CelebiTask, compare as compare_celebi
 from experiments.hearts.replay import Task, Workload, run_method
 from experiments.pipeline import task_generation as perf_g, scheduler_load_cross as existing
 
+CELEBI_METHODS = ("CELEBI-OFFLINE", "CELEBI-ONLINE")
 SUITES = {
     "hearts": (10, ("HEARTS", "GLOBAL-AB", "GLOBAL-AN")),
     "partitioned": (10, ("PARTITIONED-AB", "GLOBAL-AB")),
+    "baselines": (10, ("GLOBAL-AB", "HEARTS", *CELEBI_METHODS)),
 }
 MODEL = "hearts-comparison-same-slot-exact-v2"
+BASELINES_MODEL = "ab-hearts-celebi-paired-exact-v1"
 NORMALIZATION_HORIZON = existing.FORMAL_NORMALIZATION_HORIZON
 
 
@@ -70,8 +74,64 @@ def _init_worker(raw: tuple[Fraction, ...], raw_id: str) -> None:
     _RAW, _RAW_ID = raw, raw_id
 
 
+def run_baselines(work: Workload, threshold: Fraction) -> list[dict]:
+    jobset = {(j.task, j.release, j.deadline) for j in work.jobs}
+    jobset_hash = hashlib.sha256(json.dumps(sorted(jobset)).encode("utf-8")).hexdigest()
+    celebi = compare_celebi(
+        [CelebiTask(t.name, t.C, t.T, t.energy) for t in work.tasks],
+        work.processors, [Fraction(h, work.scale) for h in work.harvest],
+        initial=Fraction(work.initial, work.scale), capacity=Fraction(work.capacity, work.scale),
+        threshold=threshold, release_cutoff=work.release_cutoff,
+    )
+    rows = []
+    for method in ("GLOBAL-AB", "HEARTS"):
+        row = run_method(work, method)
+        rows.append(dict(row, jobset_hash=jobset_hash, energy_model="shared_same_slot",
+                         foregone_j="0" if row["deadline_misses"] is not None else None))
+
+    common = dict(jobset_hash=jobset_hash, jobs_total=len(work.jobs),
+                  offered_j=str(Fraction(sum(work.harvest), work.scale)),
+                  energy_model="private_exclusive", schedule_ns=None)
+    if celebi["status"] == "NO_CPU_PARTITION":
+        for method in CELEBI_METHODS:
+            rows.append(dict(common, method=method, mapping=None, wholepass=False,
+                             failure_reason="NO_CPU_PARTITION", deadline_misses=None,
+                             deadline_miss_rate=None, completed_jobs=None, mean_response=None,
+                             first_miss=None, consumed_j=None, spilled_j=None,
+                             foregone_j=None, final_battery_j=None, energy_quantum_j=None))
+        return rows
+
+    for method in CELEBI_METHODS:
+        result = celebi["methods"][method]
+        cores = result["cores"]
+        jobs = [job for core in cores for job in core["jobs"]]
+        if len(jobs) != len(work.jobs) or {
+            (job["task"], job["release"], job["deadline"]) for job in jobs
+        } != jobset:
+            raise ValueError(f"{method} received different released jobs")
+        responses = [job["completion"] - job["release"] for job in jobs
+                     if job["completion"] is not None]
+        first = result["first_deadline_miss"]
+        energy = {
+            output: str(Fraction(sum(core[field] for core in cores), celebi["energy_scale"]))
+            for output, field in (("consumed_j", "spent_energy"), ("spilled_j", "spilled_energy"),
+                                  ("foregone_j", "foregone_energy"), ("final_battery_j", "final_energy"))
+        }
+        rows.append(dict(common, method=method, mapping=celebi["task_to_core"],
+                         wholepass=result["wholepass"],
+                         failure_reason=None if result["wholepass"] else "DEADLINE_MISS",
+                         deadline_misses=result["deadline_misses"],
+                         deadline_miss_rate=result["deadline_miss_rate"],
+                         completed_jobs=result["completed_jobs"],
+                         mean_response=statistics.mean(responses) if responses else None,
+                         first_miss=dict(time=first["deadline"], task=work.tasks[first["task"]].name,
+                                         remaining=first["remaining"]) if first is not None else None,
+                         energy_quantum_j=str(Fraction(1, celebi["energy_scale"])), **energy))
+    return rows
+
+
 def run_pair(item: tuple) -> list[dict]:
-    suite, cell, taskset, horizon = item
+    suite, cell, taskset, horizon, celebi_threshold = item
     if cell.level is not None:
         material = existing.fixed_supply_energy_material(
             taskset, existing.V7_FIXED_SUPPLIES[cell.level], _RAW,
@@ -96,7 +156,8 @@ def run_pair(item: tuple) -> list[dict]:
         Fraction(material["initial_energy_j"]), Fraction(material["battery_capacity_j"]),
     )
     base = dict(
-        model=MODEL, suite=suite, **cell.label(), taskset_id=taskset.taskset_id,
+        model=BASELINES_MODEL if suite == "baselines" else MODEL,
+        suite=suite, **cell.label(), taskset_id=taskset.taskset_id,
         taskset_hash=taskset.semantic_hash, taskset_index=taskset.taskset_index,
         actual_uc=str(taskset.actual_utilization / 4),
         actual_ue=material["actual_ue"], horizon=horizon, release_cutoff=work.release_cutoff,
@@ -104,6 +165,8 @@ def run_pair(item: tuple) -> list[dict]:
         capacity_j=material["battery_capacity_j"], initial_j=material["initial_energy_j"],
         energy_quantum_j=str(Fraction(1, work.scale)),
     )
+    if suite == "baselines":
+        return [dict(base, **row) for row in run_baselines(work, celebi_threshold)]
     return [dict(base, **run_method(work, method)) for method in SUITES[suite][1]]
 
 
@@ -119,6 +182,8 @@ def summarize(pairs: list[list[dict]]) -> tuple[list[dict], list[dict]]:
         # Refuse to aggregate mismatched workload, energy and observation contracts.
         invariant = (*CELL_KEYS, "taskset_hash", "horizon", "release_cutoff",
                      "raw_trace_id", "solar_scale", "capacity_j", "initial_j", "offered_j", "jobs_total")
+        if rows[0]["suite"] == "baselines":
+            invariant += ("jobset_hash",)
         if any(any(row[k] != rows[0][k] for k in invariant) for row in rows):
             raise ValueError("paired method inputs differ")
         cell = tuple(rows[0][k] for k in CELL_KEYS)
@@ -136,6 +201,7 @@ def summarize(pairs: list[list[dict]]) -> tuple[list[dict], list[dict]]:
         offered = sum((Fraction(r["offered_j"]) for r in complete), Fraction(0))
         responses = sum(r["completed_jobs"] for r in complete)
         passed = sum(r["wholepass"] for r in rows)
+        schedule_times = [r["schedule_ns"] for r in rows if r["schedule_ns"] is not None]
         summaries.append(dict(zip((*CELL_KEYS, "method"), key),
             samples=len(rows), passes=passed, wholepass_rate=passed / len(rows),
             no_plan=sum(r["failure_reason"] == "NO_WINDOW_PLAN" for r in rows),
@@ -146,7 +212,7 @@ def summarize(pairs: list[list[dict]]) -> tuple[list[dict], list[dict]]:
             mean_response=sum((r["mean_response"] or 0)*r["completed_jobs"]
                               for r in complete)/responses if responses else None,
             spill_rate=float(sum(Fraction(r["spilled_j"]) for r in complete) / offered) if offered else None,
-            median_schedule_ms=statistics.median(r["schedule_ns"] for r in rows)/1e6,
+            median_schedule_ms=statistics.median(schedule_times)/1e6 if schedule_times else None,
         ))
     paired = []
     for key, outcomes in contrasts.items():
@@ -178,6 +244,7 @@ def main() -> None:
     parser.add_argument("--samples-per-cell", type=int)
     parser.add_argument("--horizon", type=int)
     parser.add_argument("--seed", type=int, default=perf_g.FORMAL_SEED)
+    parser.add_argument("--celebi-threshold", default="1", help="initial per-core Celebi threshold in joules")
     parser.add_argument("--prepare-workers", type=int, default=1)
     parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args()
@@ -185,12 +252,19 @@ def main() -> None:
     horizon = args.horizon if args.horizon is not None else (1000 if args.campaign == "smoke" else 60000)
     if min(count, args.prepare_workers, args.workers) < 1 or not perf_g.PERIOD_MAX_MS < horizon <= NORMALIZATION_HORIZON:
         parser.error("positive counts/workers and period_max < horizon <= 60000 required")
+    try:
+        celebi_threshold = Fraction(args.celebi_threshold)
+    except (ValueError, ZeroDivisionError):
+        parser.error("invalid Celebi threshold")
+    if celebi_threshold < 0:
+        parser.error("Celebi threshold must be nonnegative")
     root = args.output.resolve()
     # Never overwrite earlier experimental results, even on an incomplete run.
     root.mkdir(parents=True, exist_ok=False)
-    suites = tuple(SUITES) if args.suite == "both" else (args.suite,)
+    suites = ("hearts", "partitioned") if args.suite == "both" else (args.suite,)
+    model = BASELINES_MODEL if args.suite == "baselines" else MODEL
     cells = cells_for(args.campaign)
-    config = dict(model=MODEL, suites=suites, cells=[c.label() for c in cells],
+    config = dict(model=model, suites=suites, cells=[c.label() for c in cells],
                   horizon=horizon, samples_per_cell=count, seed=args.seed,
                   workers=args.workers, prepare_workers=args.prepare_workers,
                   processors=4, task_counts={suite: SUITES[suite][0] for suite in suites},
@@ -209,6 +283,11 @@ def main() -> None:
                                 ROOT/"configs/templates/system_config_unified_template.yml",
                                 *sorted((ROOT/"experiments/pipeline").glob("*.py")))
                   })
+    if args.suite == "baselines":
+        config.update(priority="method_specific", energy_timing="method_specific",
+                      forecast="method_specific", celebi_threshold_per_core_j=str(celebi_threshold))
+        path = ROOT / "experiments/celebi/replay.py"
+        config["code_sha256"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     (root/"config.json").write_text(json.dumps(config, indent=2)+"\n", encoding="utf-8")
     all_pairs = []
     with (root/"results.jsonl").open("w", encoding="utf-8") as results, (
@@ -239,7 +318,7 @@ def main() -> None:
             for cell in cells:
                 if len(by_uc[cell.uc]) != count:
                     raise ValueError("unexpected taskset count")
-            jobs = [(suite, cell, t, horizon) for cell in cells for t in by_uc[cell.uc]]
+            jobs = [(suite, cell, t, horizon, celebi_threshold) for cell in cells for t in by_uc[cell.uc]]
             _init_worker(raw, raw_id)
             pool = ProcessPoolExecutor(max_workers=args.workers, initializer=_init_worker,
                                        initargs=(raw, raw_id)) if args.workers > 1 else None
@@ -259,7 +338,7 @@ def main() -> None:
     write_csv(root/"summary.csv", summaries)
     write_csv(root/"paired_comparison.csv", contrasts)
     (root/"COMPLETE.json").write_text(json.dumps(dict(
-        model=MODEL, paired_cases=len(all_pairs), result_rows=sum(map(len, all_pairs)),
+        model=model, paired_cases=len(all_pairs), result_rows=sum(map(len, all_pairs)),
         raw_trace_id=reference_id), indent=2)+"\n", encoding="utf-8")
     print(f"Completed {len(all_pairs)} paired cases in {root}", flush=True)
 

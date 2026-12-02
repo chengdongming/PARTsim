@@ -14,7 +14,7 @@ exclusion. Static power is not modeled separately.
 |---|---|
 | Nine scheduling strategies | [scheduler comparison](experiments/scheduler_comparison/README.md): `scripts/run_scheduler_comparison.py` |
 | ASAP-BLOCK / ASAP-NONBLOCK response-time analysis (unlimited capacity) | [same-slot RTA](experiments/same_slot/README.md): `scripts/run_same_slot_rta.py` and the paired `scripts/run_same_slot_rta_campaign.py` |
-| HEARTS vs global AB/AN, and partitioned vs global AB | [HEARTS comparison](experiments/hearts/README.md) via `scripts/run_hearts_comparison.py` |
+| Global AB, HEARTS and both Celebi variants on paired inputs | [Paired comparisons](experiments/hearts/README.md) via `scripts/run_hearts_comparison.py --suite baselines` |
 | Partitioned Celebi-Offline and Celebi-Online | [Celebi replay](experiments/celebi/README.md): `scripts/run_celebi_comparison.py` |
 
 See [current research scope](docs/CURRENT_RESEARCH_SCOPE.md) for the dependency

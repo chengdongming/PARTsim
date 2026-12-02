@@ -14,7 +14,7 @@ from experiments.hearts.replay import (
     Task, Workload, WindowLedger, evaluate, hearts_plan, online_plan,
     partition_tasks, run_method,
 )
-from scripts.run_hearts_comparison import cells_for, summarize, SUITES
+from scripts.run_hearts_comparison import cells_for, run_baselines, summarize, SUITES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -258,6 +258,34 @@ class GeneratorTests(unittest.TestCase):
 
 
 class PairingTests(unittest.TestCase):
+    def test_baselines_share_the_jobset_and_paired_denominator(self):
+        work = Workload.create([Task("a", 1, 2, F(1)), Task("b", 1, 5, F(1))],
+                               2, [4] * 10, 4, 8)
+        meta = dict(suite="baselines", **cells_for("smoke")[0].label(), taskset_hash="example",
+                    horizon=10, release_cutoff=5, raw_trace_id="example", solar_scale="1",
+                    capacity_j="8", initial_j="4")
+        rows = [dict(meta, **r) for r in run_baselines(work, F(1))]
+        self.assertEqual(tuple(row["method"] for row in rows), SUITES["baselines"][1])
+        self.assertEqual({row["jobs_total"] for row in rows}, {4})
+        self.assertEqual(len({row["jobset_hash"] for row in rows}), 1)
+        summary, paired = summarize([rows])
+        self.assertEqual(len(summary), 4)
+        self.assertEqual(len(paired), 6)
+        rows[-1]["jobset_hash"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "paired method inputs differ"):
+            summarize([rows])
+
+    def test_baselines_keep_rows_when_no_static_partition_exists(self):
+        work = Workload.create([Task("a", 1, 1, F(0)), Task("b", 1, 1, F(0))],
+                               1, [0] * 3, 0, 0)
+        rows = run_baselines(work, F(1))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({row["jobs_total"] for row in rows}, {len(work.jobs)})
+        for row in rows[1:]:
+            self.assertEqual(row["failure_reason"], "NO_CPU_PARTITION")
+            self.assertFalse(row["wholepass"])
+            self.assertIsNone(row["deadline_misses"])
+
     def test_campaign_grid_and_paired_summary(self):
         self.assertEqual(len(cells_for("all")), 57)
         w = Workload.create([Task("a", 1, 2, F(1))], 1, [1, 0, 0], 0, 0)

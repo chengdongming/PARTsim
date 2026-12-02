@@ -1,26 +1,27 @@
-# HEARTS and partitioned/global ASAP-BLOCK comparison
+# Paired comparisons for global AB, HEARTS and Celebi
 
 This experiment uses PARTsim's taskset generator, workload-to-energy
 model, synthetic harvesting source and LOAD-CROSS energy normalization.
-All compared strategies run in a common Python exact-energy reference
-replay. The native conformance test checks GLOBAL-AB and GLOBAL-AN
-against the same-slot C++ simulator.
+All compared strategies use exact energy arithmetic in Python. The
+native conformance test checks GLOBAL-AB and GLOBAL-AN against the
+same-slot C++ simulator.
 
 Reference: HEARTS, DOI [10.1007/s11227-024-06685-7](https://doi.org/10.1007/s11227-024-06685-7),
 in particular Section 3.5 (low-utilization groups) and Algorithms 5–7
 (PALAP, PASAP, and rolling windows).
 
-## Two separate research questions
+## Experiment suites
 
 | Suite | Core count | Task count | Methods | Question |
 |---|---:|---:|---|---|
+| `baselines` | 4 | 10 | GLOBAL-AB, HEARTS, CELEBI-OFFLINE, CELEBI-ONLINE | How do the four scheduling and energy-management configurations perform on the same external inputs? |
 | `hearts` | 4 | 10 | HEARTS, GLOBAL-AB, GLOBAL-AN | How does forecast-based window planning on fixed partitions compare with online global energy-aware RM? |
 | `partitioned` | 4 | 10 | PARTITIONED-AB, GLOBAL-AB | With identical ASAP-BLOCK energy rules, how does fixed CPU assignment compare with a shared CPU pool? |
 
 The method labeled HEARTS adapts the paper's energy planner to sequential
 tasks grouped on fixed cores. Multiple tasks can share a core. Results
 apply to implicit-deadline sequential tasks and the specified shared-energy
-model. In the second suite, both AB methods use the same online energy
+model. In the `partitioned` suite, both AB methods use the same online energy
 rule with different CPU placement policies.
 
 ## Common contract
@@ -28,15 +29,22 @@ rule with different CPU placement policies.
 - Identical paired taskset, energy trace, battery capacity, initial charge,
   release interval and observation horizon within each cell. All tasks are
   synchronous, sequential periodic tasks with implicit deadlines (`D=T`).
-  RM priority follows the canonical taskset ordering; smaller period means
-  higher priority. At equal periods the frozen task priority order is used.
-- Four homogeneous cores, one shared finite battery, initial charge zero;
-  costs are fixed per execution slot. Static, migration and separately
-  modeled scheduler energy are zero in **all** methods.
-- With battery `b[s]` before collection, offered energy `h[s]` and selected
+  RM methods follow the canonical taskset ordering, breaking equal-period
+  ties by the frozen task priority order.
+- Four homogeneous cores and zero initial charge. Costs are fixed per
+  execution slot. Static, migration and separately modeled scheduler
+  energy are zero in all methods.
+- For shared storage, with battery `b[s]` before collection, offered
+  energy `h[s]` and selected
   execution cost `p[s]`, require `p[s] <= b[s]+h[s]`; then
   `b[s+1] = min(capacity, b[s]+h[s]-p[s])`. Spill is the surplus above
-  capacity after current-slot expenditure, not before it.
+  capacity after current-slot expenditure.
+- Both Celebi variants receive one quarter of the offered energy and
+  capacity per core. Each core either executes a job using its own
+  pre-slot battery or collects its energy share. In `baselines`, all
+  four methods see identical total offered energy and total capacity.
+  The measured differences include each method's placement, storage and
+  collection rules. See the [Celebi model](../celebi/README.md).
 - Energy arithmetic is rational: use the existing exact raw trace and its
   exact material scaling; convert every energy value to a common integer
   unit without rounding. This isolates the algorithms from binary64
@@ -46,11 +54,13 @@ rule with different CPU placement policies.
   `r < horizon - max(T)`. All generated jobs have deadlines strictly before
   `horizon`; the full horizon including the idle tail is replayed. This
   finite-release contract prevents censored trailing jobs from biasing the
-  pass rate. Its results are distinct from existing campaigns without this
-  release cutoff. Online methods discard a missed job at its deadline.
+  pass rate. The `baselines` suite passes this cutoff to both Celebi
+  variants and checks each generated job's task, release and deadline.
+  Online methods discard a missed job at its deadline.
 - HEARTS receives the actual offered energy as a perfect forecast **within
   each planning window**. Online AB/AN use the energy available in the
-  current unit of time.
+  current unit of time. Celebi-Offline sees the entire offered trace.
+  Celebi-Online uses the current offer and its pre-slot battery at runtime.
 - Canonical period range 40–200 ticks, one tick = 1 ms on the configured
   PARTsim model. The sampled per-task utilization is 0.01–0.8 before
   integer WCET conversion. The generator checks the resulting total
@@ -119,7 +129,10 @@ prefix. A cheaper lower-priority local job cannot bypass its local head.
 From the repository root in its normal Python environment:
 
 ```bash
-# Both suites, two tasksets each, 1000 ticks; checks the full data path.
+# Four methods on two common tasksets, 1000 ticks per method.
+python scripts/run_hearts_comparison.py --suite baselines --campaign smoke --output runs/baselines-smoke
+
+# HEARTS and AB placement suites, two tasksets each, 1000 ticks.
 python scripts/run_hearts_comparison.py --campaign smoke --output runs/hearts-smoke
 
 # Full ten-task HEARTS comparison grid.
@@ -149,11 +162,19 @@ are reused across supply and capacity conditions at the same UC. Output
 directories must be new; a failed or partial run is never silently replaced or
 treated as completed.
 
+With `--suite baselines`, use `--celebi-threshold` to set the initial
+per-core threshold of Celebi-Online in joules. The default is the
+standalone replay value of 1. The selected value is recorded in
+`config.json`. The `both` selection runs the `hearts` and `partitioned`
+suites.
+
 ## Read results
 
 The ten-task comparison uses the model identifier
 `hearts-comparison-same-slot-exact-v2`. Earlier results describe the
 four-task, dedicated-core experiment and have their own source version.
+The four-method suite has its own identifier
+`ab-hearts-celebi-paired-exact-v1`.
 
 - `config.json`: grid, model, counts, seed, source-code hashes, observation
   contract.
@@ -163,6 +184,8 @@ four-task, dedicated-core experiment and have their own source version.
   scale, battery capacity, initial energy, actual UE, finite release cutoff,
   results and execution/energy metrics. Explicit planner window counts,
   placement mapping, or partition failure are included where relevant.
+  The four-method suite also records `jobset_hash`, `energy_model` and
+  `foregone_j` for the offered energy missed during computation.
 - `summary.csv`: WholePass (all eligible jobs complete by deadline) rate,
   planning/partition failures, observed miss rate, weighted mean response
   time of completed jobs, spill ratio and median reference scheduling time.
@@ -179,9 +202,10 @@ Those conditional metrics should not be used alone to claim superiority
 across methods with different failure counts. WholePass is the primary
 metric; use the paired comparison table rather than comparing unpaired
 tasksets. Reference-Python scheduling time includes planner/partition work
-but excludes the independent validation pass; it is not native scheduler
-latency or an estimate of hardware energy overhead. Use `--workers 1` for
-less-confounded timing comparisons.
+and excludes the independent validation pass. Celebi timing fields are
+empty because its replay currently measures feasibility and metrics in
+the same loop. Use `--workers 1` for less-confounded timing comparisons
+of the instrumented methods.
 
 ## Verify
 

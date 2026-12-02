@@ -22,7 +22,8 @@ def main() -> None:
         data = json.loads(args.input.read_text(encoding="utf-8"), parse_float=Fraction)
         if not isinstance(data, dict):
             raise ValueError("expected a JSON object")
-        expected = {"processors", "tasks", "harvest", "initial_energy", "battery_capacity", "threshold"}
+        expected = {"processors", "tasks", "harvest", "initial_energy", "battery_capacity",
+                    "threshold", "release_cutoff"}
         if unknown := data.keys() - expected:
             raise ValueError(f"unexpected input fields: {', '.join(sorted(unknown))}")
 
@@ -39,7 +40,8 @@ def main() -> None:
         result = compare(tasks, data["processors"], [amount(h) for h in data["harvest"]],
                          initial=amount(data.get("initial_energy", 0)),
                          capacity=None if capacity is None else amount(capacity),
-                         threshold=amount(data.get("threshold", 1)), trace=args.trace)
+                         threshold=amount(data.get("threshold", 1)), trace=args.trace,
+                         release_cutoff=data.get("release_cutoff"))
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(result, out, indent=2)
