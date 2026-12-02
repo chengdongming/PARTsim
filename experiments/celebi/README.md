@@ -67,13 +67,16 @@ EDF utilization limit; neither Celebi method is run for that workload.
   positive supply for harvest, marks unaffordable zero-supply slots, and
   admits complete jobs in EDF order in the remaining zero-supply slots. For
   the jobs still pending it proceeds by decreasing deadline, trying
-  positive-supply slots from latest to earliest. A trial must leave all
-  later committed debits feasible and is rolled back if the full job does
-  not fit. The approximate schedulability conditions in the paper are
-  implemented here as direct time and energy checks on the concrete
-  reservations.
-- Online uses a CPU-only ALAP reservation table. A due reservation takes
-  precedence when its slot is affordable. If it cannot be paid, the
+  positive-supply slots from latest to earliest. If those replacements
+  alone cannot fit the whole job, it retries with the remaining empty
+  zero-supply slots followed by the same replacement candidates. A trial
+  must leave all later committed debits feasible and is rolled back if the
+  full job does not fit. The approximate schedulability conditions in the
+  paper are implemented as direct time and energy checks on the reservations.
+- Online uses a CPU-only ALAP reservation table computed by EDF in reversed
+  time. This gives jobs with later releases first choice of slots within
+  their windows. A due reservation takes precedence when its slot is
+  affordable. If it cannot be paid, the
   job's reservations are released and the core checks affordable
   unscheduled jobs in EDF order against free time up to their deadlines.
   On an unreserved slot at or below the supply threshold, an affordable
@@ -83,8 +86,9 @@ EDF utilization limit; neither Celebi method is run for that workload.
   Otherwise the core harvests, or does NOP when the share is zero. Remaining work drops at
   its deadline. The online decision receives only the current supply and
   battery state, while ALAP uses the known periodic task parameters.
-- EDF ties use deadline, then release time, then input task order. ALAP and
-  the offline backward pass use reverse order. Threshold updates use each
+- EDF orders by deadline, then release time, then input task order. The
+  offline backward pass reverses that order. ALAP orders by release, then
+  deadline, then input task order, all descending. Threshold updates use each
   core's own hyperperiod and the paper's two triggers. The lowest
   **positive** offer determines charging duration in the NOP trigger,
   rounded up to whole slots. The minimum observed offer, including zero,
