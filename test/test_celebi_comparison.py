@@ -54,6 +54,23 @@ class CelebiPaperExamples(unittest.TestCase):
         self.assertEqual(replay["deadline_misses"], 1)
         self.assertEqual(replay["spent_energy"], 4)
 
+    def test_offline_combines_empty_and_replaced_harvest_slots(self):
+        result = compare([Task("a", 2, 5, 3)], 1, [2, 2, 2, 0, 1], trace=True)
+        method = result["methods"]["CELEBI-OFFLINE"]
+        self.assertTrue(method["wholepass"])
+        slots = method["cores"][0]["slots"]
+        self.assertEqual([s["action"] for s in slots], ["HARVEST"] * 3 + ["COMPUTE"] * 2)
+        self.assertEqual([s["after"] for s in slots], [2, 4, 6, 3, 0])
+
+    def test_online_alap_respects_short_job_windows_with_sufficient_energy(self):
+        tasks = [Task("a", 1, 2, 3), Task("b", 3, 8, 3)]
+        # Supply stays above the threshold, so early execution cannot mask a bad reservation.
+        result = compare(tasks, 1, [2] * 8, initial=24)
+        method = result["methods"]["CELEBI-ONLINE"]
+        self.assertEqual(method["completed_jobs"], 5)
+        short_jobs = [j for j in method["cores"][0]["jobs"] if j["task"] == 0]
+        self.assertEqual([j["completion"] for j in short_jobs], [2, 4, 6, 8])
+
     def test_online_tries_unscheduled_jobs_when_a_reservation_cannot_pay(self):
         jobs = [Job(1, 0, 4, 4, 3), Job(0, 0, 4, 1, 1)]
         replay = run_core(jobs, [4, 4, 4, 4], 2, 6, online=True, threshold=0,

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import chain
 from math import lcm
 from typing import Iterable, Sequence
 
@@ -140,11 +141,11 @@ def offline_plan(jobs: Sequence[Job], supply: Sequence[int], initial: int,
         free.append(h == 0 and energy >= min_cost)
         energy = min(capacity, energy + h)
 
-    def place_job(j: int, slots: Iterable[int], eligible: Sequence[int | bool]) -> bool:
+    def place_job(j: int, slots: Iterable[int]) -> bool:
         job = jobs[j]
         allocated = []
         for t in slots:
-            if plan[t] is None and eligible[t] and ledger.place(t, job.cost):
+            if plan[t] is None and ledger.place(t, job.cost):
                 allocated.append(t)
                 if len(allocated) == job.C:
                     for unit in allocated:
@@ -159,18 +160,30 @@ def offline_plan(jobs: Sequence[Job], supply: Sequence[int], initial: int,
     pending = []
     for j in edf:
         job = jobs[j]
-        if not place_job(j, range(job.release, job.deadline), free):
+        if not place_job(j, (t for t in range(job.release, job.deadline) if free[t])):
             pending.append(j)
     for j in reversed(pending):
         job = jobs[j]
-        place_job(j, range(job.deadline - 1, job.release - 1, -1), supply)
+        harvest_slots = [t for t in range(job.deadline - 1, job.release - 1, -1)
+                         if supply[t] and plan[t] is None]
+        if not harvest_slots or place_job(j, harvest_slots):
+            continue
+        # A job may need both existing empty slots and replaced harvest slots.
+        empty_slots = [t for t in range(job.release, job.deadline)
+                       if free[t] and plan[t] is None]
+        if empty_slots:
+            place_job(j, chain(empty_slots, harvest_slots))
     return plan
 
 
 def _alap_plan(jobs: Sequence[Job], horizon: int) -> tuple[list[int | None], list[list[int]]]:
     plan: list[int | None] = [None] * horizon
     reservations: list[list[int]] = [[] for _ in jobs]
-    for j in sorted(range(len(jobs)), key=lambda j: _edf_key(jobs[j]), reverse=True):
+    # EDF in reversed time orders jobs by their original release, which is
+    # the reversed deadline. Fill each job's window from its right edge.
+    order = sorted(range(len(jobs)),
+                   key=lambda j: (jobs[j].release, jobs[j].deadline, jobs[j].task), reverse=True)
+    for j in order:
         job = jobs[j]
         slots = []
         for t in range(job.deadline - 1, job.release - 1, -1):
