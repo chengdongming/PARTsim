@@ -10,11 +10,11 @@ import subprocess
 import tempfile
 import unittest
 
-from experiments.hearts_1c.replay import (
+from experiments.hearts.replay import (
     Task, Workload, WindowLedger, evaluate, hearts_plan, online_plan,
     partition_tasks, run_method,
 )
-from scripts.run_hearts_1c_comparison import cells_for, summarize, SUITES
+from scripts.run_hearts_comparison import cells_for, run_baselines, summarize, SUITES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class LedgerTests(unittest.TestCase):
     def test_same_slot_expenditure_precedes_capacity_clipping(self):
         w = Workload.create([Task("a", 1, 1, F(3))], 1, [3, 9], 0, 1, release_cutoff=1)
-        for method in ("HEARTS-1C", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB"):
+        for method in ("HEARTS", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB"):
             result = run_method(w, method, details=True)
             self.assertTrue(result["wholepass"])
             self.assertEqual(result["trace"][0]["jobs"], [0])
@@ -78,15 +78,25 @@ class SchedulerTests(unittest.TestCase):
     def test_palap_fallback_restores_original_reservations(self):
         w = Workload.create([Task("a", 1, 2, F(1)), Task("b", 2, 3, F(1))],
                             2, [3, 0, 0, 0], 0, 1, release_cutoff=1)
-        plan, stats = hearts_plan(w)
+        plan, stats = hearts_plan(w, (0, 1))
         self.assertEqual(stats["pasap_success"], 1)
         self.assertEqual(plan[:3], [[0, 1], [1], []])
         self.assertTrue(evaluate(w, plan, (0, 1))["wholepass"])
 
+    def test_shared_core_palap_fallback_releases_tentative_slots(self):
+        w = Workload.create([Task("a", 1, 2, F(1)), Task("b", 1, 3, F(2))],
+                            1, [1, 2, 0, 0], 0, 0, release_cutoff=1)
+        result = run_method(w, "HEARTS", details=True)
+        self.assertTrue(result["wholepass"])
+        self.assertEqual(result["mapping"], [0, 0])
+        self.assertEqual(result["palap_success"], 0)
+        self.assertEqual(result["pasap_success"], 1)
+        self.assertEqual([row["jobs"] for row in result["trace"]], [[0], [1], [], []])
+
     def test_overlapping_windows_keep_jobs_and_reservations(self):
         tasks = [Task("a", 2, 3, F(1)), Task("b", 3, 5, F(2)), Task("c", 4, 7, F(3))]
         w = Workload.create(tasks, 3, [8]*101, 0, 3)
-        result = run_method(w, "HEARTS-1C", details=True)
+        result = run_method(w, "HEARTS", details=True)
         self.assertTrue(result["wholepass"])
         self.assertGreater(result["windows"], 10)
         self.assertEqual(result["palap_success"], result["windows"])
@@ -96,6 +106,25 @@ class SchedulerTests(unittest.TestCase):
                 actual[j].append(row["tick"])
         for j, job in enumerate(w.jobs):
             self.assertEqual(actual[j], list(range(job.deadline-tasks[job.task].C, job.deadline)))
+
+    def test_shared_core_reservations_are_kept_across_windows(self):
+        tasks = [Task("a", 2, 3, F(1)), Task("b", 1, 4, F(1))]
+        w = Workload.create(tasks, 1, [2]*33, 0, 0)
+        result = run_method(w, "HEARTS", details=True)
+        self.assertTrue(result["wholepass"])
+        self.assertEqual(result["mapping"], [0, 0])
+        self.assertGreater(result["windows"], 2)
+        # The previous window put b on tick 7. The next a job must use 6 and 8.
+        self.assertEqual([[w.jobs[j].task for j in row["jobs"]]
+                          for row in result["trace"][6:9]], [[0], [1], [0]])
+
+    def test_hearts_partition_accepts_utilization_feasible_non_rm_pair(self):
+        tasks = [Task("a", 2, 5, F(1)), Task("b", 4, 7, F(1))]
+        w = Workload.create(tasks, 1, [1]*8, 0, 0, release_cutoff=1)
+        self.assertEqual(run_method(w, "PARTITIONED-AB")["failure_reason"], "NO_CPU_PARTITION")
+        result = run_method(w, "HEARTS")
+        self.assertEqual(result["mapping"], [0, 0])
+        self.assertTrue(result["wholepass"])
 
     def test_ab_prefix_vs_an_bypass_vs_dedicated(self):
         w = Workload.create([Task("expensive", 1, 2, F(4)), Task("cheap", 1, 3, F(1))],
@@ -112,7 +141,7 @@ class SchedulerTests(unittest.TestCase):
     def test_planning_failure_not_reported_as_physical_deadline_miss(self):
         w = Workload.create([Task("a", 1, 2, F(2)), Task("b", 1, 3, F(2))],
                             2, [0]*4, 0, 1, release_cutoff=1)
-        r = run_method(w, "HEARTS-1C")
+        r = run_method(w, "HEARTS")
         self.assertFalse(r["wholepass"])
         self.assertEqual(r["failure_reason"], "NO_WINDOW_PLAN")
         self.assertIsNone(r["deadline_misses"])
@@ -171,7 +200,7 @@ class SchedulerTests(unittest.TestCase):
                      for i, t in enumerate(periods)]
             w = Workload.create(tasks, 3, [F(rng.randint(0, 15), 7) for _ in range(40)],
                                 0, F(rng.randrange(10), 7))
-            for method in ("HEARTS-1C", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB"):
+            for method in ("HEARTS", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB"):
                 r = run_method(w, method)
                 if r["deadline_misses"] is not None:
                     self.assertEqual(F(r["offered_j"]), F(r["consumed_j"])+F(r["spilled_j"])+F(r["final_battery_j"]))
@@ -229,6 +258,34 @@ class GeneratorTests(unittest.TestCase):
 
 
 class PairingTests(unittest.TestCase):
+    def test_baselines_share_the_jobset_and_paired_denominator(self):
+        work = Workload.create([Task("a", 1, 2, F(1)), Task("b", 1, 5, F(1))],
+                               2, [4] * 10, 4, 8)
+        meta = dict(suite="baselines", **cells_for("smoke")[0].label(), taskset_hash="example",
+                    horizon=10, release_cutoff=5, raw_trace_id="example", solar_scale="1",
+                    capacity_j="8", initial_j="4")
+        rows = [dict(meta, **r) for r in run_baselines(work, F(1))]
+        self.assertEqual(tuple(row["method"] for row in rows), SUITES["baselines"][1])
+        self.assertEqual({row["jobs_total"] for row in rows}, {4})
+        self.assertEqual(len({row["jobset_hash"] for row in rows}), 1)
+        summary, paired = summarize([rows])
+        self.assertEqual(len(summary), 4)
+        self.assertEqual(len(paired), 6)
+        rows[-1]["jobset_hash"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "paired method inputs differ"):
+            summarize([rows])
+
+    def test_baselines_keep_rows_when_no_static_partition_exists(self):
+        work = Workload.create([Task("a", 1, 1, F(0)), Task("b", 1, 1, F(0))],
+                               1, [0] * 3, 0, 0)
+        rows = run_baselines(work, F(1))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({row["jobs_total"] for row in rows}, {len(work.jobs)})
+        for row in rows[1:]:
+            self.assertEqual(row["failure_reason"], "NO_CPU_PARTITION")
+            self.assertFalse(row["wholepass"])
+            self.assertIsNone(row["deadline_misses"])
+
     def test_campaign_grid_and_paired_summary(self):
         self.assertEqual(len(cells_for("all")), 57)
         w = Workload.create([Task("a", 1, 2, F(1))], 1, [1, 0, 0], 0, 0)

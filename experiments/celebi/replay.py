@@ -355,18 +355,27 @@ def run_core(jobs: Sequence[Job], supply: Sequence[int], initial: int, capacity:
 
 def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Fraction],
             *, initial: int | Fraction = 0, capacity: int | Fraction | None = None,
-            threshold: int | Fraction = 1, trace: bool = False) -> dict:
-    """Run both variants on one fixed partition; all returned energy is scaled."""
+            threshold: int | Fraction = 1, trace: bool = False,
+            release_cutoff: int | None = None) -> dict:
+    """Run both variants on one fixed partition with an optional release cutoff."""
     mapping = partition_tasks(tasks, processors)
     offered = tuple(map(_task_energy, harvest))
     initial, threshold = _task_energy(initial), _task_energy(threshold)
     battery_limit = initial + sum(offered) if capacity is None else _task_energy(capacity)
     if not offered or not 0 <= initial <= battery_limit or threshold < 0 or any(h < 0 for h in offered):
         raise ValueError("nonempty nonnegative supply, 0 <= initial <= capacity, and threshold >= 0 required")
-    if len(offered) < max(task.T for task in tasks):
+    horizon = len(offered)
+    if horizon < max(task.T for task in tasks):
         raise ValueError("observation horizon must include at least one full period of every task")
-    result = dict(model="celebi-partitioned-exclusive-v1", processors=processors, horizon=len(offered),
+    if release_cutoff is not None and (
+        type(release_cutoff) is not int or not 0 < release_cutoff <= horizon
+        or any(((release_cutoff - 1) // t.T + 1) * t.T > horizon for t in tasks)
+    ):
+        raise ValueError("release cutoff must leave every released job's deadline within the horizon")
+    result = dict(model="celebi-partitioned-exclusive-v1", processors=processors, horizon=horizon,
                   tasks=[task.name for task in tasks], task_to_core=mapping)
+    if release_cutoff is not None:
+        result["release_cutoff"] = release_cutoff
     if mapping is None:
         return dict(result, status="NO_CPU_PARTITION", methods={})
 
@@ -381,13 +390,13 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
         return x.numerator * (scale // x.denominator)
 
     slot_supply = tuple(map(units, supply))
-    horizon = len(slot_supply)
     by_core = [[] for _ in range(processors)]
     periods = [[] for _ in range(processors)]
     for i, task in enumerate(tasks):
         core = mapping[i]
         periods[core].append(task.T)
-        for r in range(0, horizon - task.T + 1, task.T):
+        release_end = horizon - task.T + 1 if release_cutoff is None else release_cutoff
+        for r in range(0, release_end, task.T):
             by_core[core].append(Job(i, r, r + task.T, task.C, units(costs[i])))
 
     methods = {}

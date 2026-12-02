@@ -117,6 +117,20 @@ class CelebiPaperExamples(unittest.TestCase):
 
 
 class PartitionedEnergyTests(unittest.TestCase):
+    def test_release_cutoff_excludes_late_releases_and_keeps_full_trace(self):
+        tasks = [Task("a", 1, 3, 1)]
+        offered = [1] * 7
+        default = compare(tasks, 1, offered)
+        paired = compare(tasks, 1, offered, release_cutoff=3, trace=True)
+        self.assertEqual(paired["release_cutoff"], 3)
+        for name, method in paired["methods"].items():
+            self.assertEqual(default["methods"][name]["jobs_total"], 2)
+            self.assertEqual([(job["release"], job["deadline"]) for job in method["cores"][0]["jobs"]],
+                             [(0, 3)])
+            self.assertEqual(len(method["cores"][0]["slots"]), len(offered))
+        with self.assertRaisesRegex(ValueError, "deadline within the horizon"):
+            compare(tasks, 1, offered, release_cutoff=7)
+
     def test_isolated_shares_and_parallel_compute(self):
         tasks = [Task(str(i), 1, 1, cost) for i, cost in enumerate((1, 1, 2, 2))]
         result = compare(tasks, 4, [8], initial=4, capacity=8, trace=True)
