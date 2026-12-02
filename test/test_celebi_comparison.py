@@ -54,13 +54,14 @@ class CelebiPaperExamples(unittest.TestCase):
         self.assertEqual(replay["deadline_misses"], 1)
         self.assertEqual(replay["spent_energy"], 4)
 
-    def test_offline_combines_empty_and_replaced_harvest_slots(self):
+    def test_offline_replacement_requires_enough_harvest_slots(self):
         result = compare([Task("a", 2, 5, 3)], 1, [2, 2, 2, 0, 1], trace=True)
         method = result["methods"]["CELEBI-OFFLINE"]
-        self.assertTrue(method["wholepass"])
-        slots = method["cores"][0]["slots"]
-        self.assertEqual([s["action"] for s in slots], ["HARVEST"] * 3 + ["COMPUTE"] * 2)
-        self.assertEqual([s["after"] for s in slots], [2, 4, 6, 3, 0])
+        self.assertFalse(method["wholepass"])
+        core = method["cores"][0]
+        self.assertEqual(core["jobs"][0]["remaining"], 2)
+        self.assertEqual([s["action"] for s in core["slots"]], ["HARVEST"] * 3 + ["NOP", "HARVEST"])
+        self.assertEqual([s["after"] for s in core["slots"]], [2, 4, 6, 6, 7])
 
     def test_online_alap_respects_short_job_windows_with_sufficient_energy(self):
         tasks = [Task("a", 1, 2, 3), Task("b", 3, 8, 3)]
@@ -80,14 +81,16 @@ class CelebiPaperExamples(unittest.TestCase):
         self.assertEqual(replay["first_deadline_miss"]["task"], 1)
         self.assertEqual(replay["first_deadline_miss"]["remaining"], 4)
 
-    def test_online_retries_a_blocked_job_after_charging(self):
+    def test_online_idles_without_an_early_reservation(self):
         jobs = [Job(0, 0, 5, 2, 3), Job(1, 1, 5, 1, 0)]
         replay = run_core(jobs, [4, 0, 0, 4, 0], 0, 10, online=True, threshold=0,
                           hyperperiod=5, trace=True)
-        # Job 0 runs early at 1, cannot pay its reservation at 3, and
-        # is reconsidered at 4 after harvesting in slot 3.
-        self.assertEqual([s["job"] for s in replay["slots"]], [None, 0, 1, None, 0])
-        self.assertEqual(replay["jobs"][0]["completion"], 5)
+        # Job 0 runs early at 1 and loses its last reservation at 3 when its
+        # battery is too low. Slot 4 has enough stored energy and no reservations.
+        self.assertEqual([s["job"] for s in replay["slots"]], [None, 0, 1, None, None])
+        self.assertEqual(replay["slots"][-1]["action"], "NOP")
+        self.assertEqual(replay["jobs"][0]["remaining"], 1)
+        self.assertEqual(replay["deadline_misses"], 1)
 
     def test_threshold_uses_previous_period_only_and_ignores_zero_as_charger(self):
         period = _ThresholdPeriod()

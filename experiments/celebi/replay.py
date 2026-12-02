@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import chain
 from math import lcm
 from typing import Iterable, Sequence
 
@@ -164,15 +163,10 @@ def offline_plan(jobs: Sequence[Job], supply: Sequence[int], initial: int,
             pending.append(j)
     for j in reversed(pending):
         job = jobs[j]
-        harvest_slots = [t for t in range(job.deadline - 1, job.release - 1, -1)
-                         if supply[t] and plan[t] is None]
-        if not harvest_slots or place_job(j, harvest_slots):
-            continue
-        # A job may need both existing empty slots and replaced harvest slots.
-        empty_slots = [t for t in range(job.release, job.deadline)
-                       if free[t] and plan[t] is None]
-        if empty_slots:
-            place_job(j, chain(empty_slots, harvest_slots))
+        harvest_slots = (
+            t for t in range(job.deadline - 1, job.release - 1, -1) if supply[t]
+        )
+        place_job(j, harvest_slots)
     return plan
 
 
@@ -284,7 +278,7 @@ class OnlineCore:
             return None
         candidates = [j for j in self.active if self.reserved[j] and self.jobs[j].cost <= battery]
         if not candidates:
-            return self._unscheduled(t, battery)
+            return None
         chosen = min(candidates, key=lambda j: (self.reserved[j][-1], _edf_key(self.jobs[j])))
         self.plan[self.reserved[chosen].pop()] = None
         return chosen
