@@ -1,30 +1,27 @@
-# HEARTS-1C and partitioned/global ASAP-BLOCK comparison
+# HEARTS and partitioned/global ASAP-BLOCK comparison
 
-This is a **new, isolated experiment**, not a replacement for the existing
-v9.3 experiment suites or C++ schedulers. It uses the same taskset generator,
-workload-to-energy model, synthetic harvesting source and LOAD-CROSS energy
-normalization as PARTsim. All compared strategies run in a common Python
-exact-energy reference replay. Native PARTsim ASAP-BLOCK and ASAP-NONBLOCK
-are checked against that reference using the same-slot C++ simulator.
+This experiment uses PARTsim's taskset generator, workload-to-energy
+model, synthetic harvesting source and LOAD-CROSS energy normalization.
+All compared strategies run in a common Python exact-energy reference
+replay. The native conformance test checks GLOBAL-AB and GLOBAL-AN
+against the same-slot C++ simulator.
 
 Reference: HEARTS, DOI [10.1007/s11227-024-06685-7](https://doi.org/10.1007/s11227-024-06685-7),
-in particular Algorithms 5–7 (PALAP, PASAP, and rolling windows).
+in particular Section 3.5 (low-utilization groups) and Algorithms 5–7
+(PALAP, PASAP, and rolling windows).
 
 ## Two separate research questions
 
 | Suite | Core count | Task count | Methods | Question |
 |---|---:|---:|---|---|
-| `hearts` | 4 | 4 | HEARTS-1C, GLOBAL-AB, GLOBAL-AN | With one core sufficient for every task, how do forecast-based early/late energy allocation and online energy-aware RM compare? |
+| `hearts` | 4 | 10 | HEARTS, GLOBAL-AB, GLOBAL-AN | How does forecast-based window planning on fixed partitions compare with online global energy-aware RM? |
 | `partitioned` | 4 | 10 | PARTITIONED-AB, GLOBAL-AB | With identical ASAP-BLOCK energy rules, how does fixed CPU assignment compare with a shared CPU pool? |
 
-The first suite deliberately avoids CPU contention: at most four sequential
-jobs can be ready, and HEARTS-1C has a distinct core for each task. It isolates
-energy scheduling; it is **not** evidence about the original HEARTS handling of
-parallel DAGs or individual utilization above one. HEARTS-1C is a sequential,
-one-dedicated-core, zero-static-power adaptation of the paper's energy planner,
-not a line-for-line reproduction of the original or its general core-count
-search. The second suite isolates fixed placement versus global placement
-under the specified partition heuristic, rather than comparing against HEARTS.
+The method labeled HEARTS adapts the paper's energy planner to sequential
+tasks grouped on fixed cores. Multiple tasks can share a core. Results
+apply to implicit-deadline sequential tasks and the specified shared-energy
+model. In the second suite, both AB methods use the same online energy
+rule with different CPU placement policies.
 
 ## Common contract
 
@@ -51,15 +48,14 @@ under the specified partition heuristic, rather than comparing against HEARTS.
   finite-release contract prevents censored trailing jobs from biasing the
   pass rate. Its results are distinct from existing campaigns without this
   release cutoff. Online methods discard a missed job at its deadline.
-- Perfect offered-energy forecasts **within each planning window** are
-  available to HEARTS-1C; online AB/AN do not forecast. This is a favorable
-  strong-information baseline for the adapted HEARTS algorithm, not a
-  forecast-error robustness experiment.
+- HEARTS receives the actual offered energy as a perfect forecast **within
+  each planning window**. Online AB/AN use the energy available in the
+  current unit of time.
 - Canonical period range 40–200 ticks, one tick = 1 ms on the configured
-  PARTsim model. Per-task utilization 0.01–0.99 in the four-task suite (needed
-  for the high aggregate loads), 0.01–0.8 in the ten-task suite. Canonical
-  generation tolerance 0.01 total utilization, see actual utilization in
-  saved tasksets. The opt-in bounded-simplex UUniFast sampler translates
+  PARTsim model. The sampled per-task utilization is 0.01–0.8 before
+  integer WCET conversion. The generator checks the resulting total
+  utilization against its target with tolerance 0.01. Actual values are
+  saved with the tasksets. The bounded-simplex UUniFast sampler translates
   or reflects the utilization simplex to sample from its nearer endpoint,
   preserving its uniform conditional distribution while avoiding rare
   acceptance at high aggregate utilization. This option has distinct
@@ -68,20 +64,26 @@ under the specified partition heuristic, rather than comparing against HEARTS.
 
 ## Scheduling rules
 
-**HEARTS-1C:** one unique core per task. Window width = largest period;
-process tasks in priority order and their complete jobs in release order.
-Try placing every unit of execution as late as possible (PALAP); if any
-placement fails, discard the entire tentative plan and retry from its original
-reservation state as early as possible (PASAP). Accept the first successful
-plan. Advance the executing prefix to the earliest next unplanned release,
-carry forward still-reserved execution slots into the overlapping next window,
-and extend the window by its width. If both fail, report `NO_WINDOW_PLAN`.
+**HEARTS** first groups tasks with a deterministic backtracking search
+that tries the most loaded cores first. It uses the first fixed assignment
+with total utilization at most one on each core. If no assignment exists,
+report `NO_CPU_PARTITION`. The window planner checks job deadlines for the
+chosen assignment.
 
-For constant sequential job cost there is no DAG-derived per-slot demand
-profile. Instead of introducing the paper's parallel-burst `res/ure` arrays
-directly, preserve prior allocations by an exact feasibility ledger. Given
-already-planned expenditure `used[s]`, the minimal pre-collection battery
-needed to honor its suffix is
+The window width is the largest period. Process tasks in priority order
+and their complete jobs in release order. To place a unit of execution,
+require a free slot on the task's assigned core and enough shared energy.
+Previously reserved execution also occupies its assigned core. Try placing
+every unit as late as possible (PALAP). If any placement fails, discard
+the tentative plan and try again from the original reservation state as
+early as possible (PASAP). Advance the executing prefix to the earliest
+next unplanned release, carry forward reserved execution into the
+overlapping next window, and extend the window by its width. If both
+attempts fail, report `NO_WINDOW_PLAN`.
+
+The exact shared-energy ledger uses a constant per-unit execution cost
+for each task. Given already-planned expenditure `used[s]`, the minimal
+pre-collection battery needed to honor the suffix is
 
 ```
 needed[end] = 0
@@ -91,12 +93,12 @@ needed[s] = max(0, needed[s+1] + used[s] - h[s])
 All requirements must fit capacity. Inserting a new cost at slot `s` is
 allowed exactly when
 `b[s] + h[s] - used[s] - cost >= needed[s+1]`.
-Thus the new allocation cannot spend energy needed by previously placed
-higher-priority work, even when considering saturation. The ledger updates both
-the forward battery and the backward requirement after every successful
-insertion. It is tested against exhaustive independent forward feasibility
-checks on small finite-battery inputs. This is a specialized constructive
-baseline; failure is **not** a proof that no other valid schedule exists.
+This preserves energy for already placed work, including execution
+retained from previous windows. The ledger updates both the forward
+battery and the backward requirement after every successful insertion.
+Exhaustive independent forward feasibility checks cover small
+finite-battery inputs. A planning failure describes the two placement
+attempts on the chosen fixed assignment.
 
 **GLOBAL-AB:** visit ready jobs in RM order, assign at most four, stop at
 the first insufficient-energy job. **GLOBAL-AN:** skip unaffordable jobs and
@@ -118,14 +120,14 @@ From the repository root in its normal Python environment:
 
 ```bash
 # Both suites, two tasksets each, 1000 ticks; checks the full data path.
-python scripts/run_hearts_1c_comparison.py --campaign smoke --output runs/hearts-smoke
+python scripts/run_hearts_comparison.py --campaign smoke --output runs/hearts-smoke
 
-# Full four-task comparison grid; choose workers appropriate for your machine.
-python scripts/run_hearts_1c_comparison.py --suite hearts --campaign all \
-    --prepare-workers 4 --workers 4 --output runs/hearts-1c-formal
+# Full ten-task HEARTS comparison grid.
+python scripts/run_hearts_comparison.py --suite hearts --campaign all \
+    --prepare-workers 4 --workers 4 --output runs/hearts-formal
 
-# Full ten-task comparison grid.
-python scripts/run_hearts_1c_comparison.py --suite partitioned --campaign all \
+# Full ten-task AB placement comparison grid.
+python scripts/run_hearts_comparison.py --suite partitioned --campaign all \
     --prepare-workers 4 --workers 4 --output runs/partition-ab-formal
 ```
 
@@ -148,6 +150,10 @@ directories must be new; a failed or partial run is never silently replaced or
 treated as completed.
 
 ## Read results
+
+The ten-task comparison uses the model identifier
+`hearts-comparison-same-slot-exact-v2`. Earlier results describe the
+four-task, dedicated-core experiment and have their own source version.
 
 - `config.json`: grid, model, counts, seed, source-code hashes, observation
   contract.
@@ -180,10 +186,10 @@ less-confounded timing comparisons.
 ## Verify
 
 ```bash
-python -m unittest discover -s test -p test_hearts_1c_comparison.py -v
+python -m unittest discover -s test -p test_hearts_comparison.py -v
 # To include native C++ conformance after building the same-slot branch:
 PARTSIM_TEST_BINARY=/absolute/path/to/build/rtsim/rtsim \
-    python -m unittest discover -s test -p test_hearts_1c_comparison.py -v
+    python -m unittest discover -s test -p test_hearts_comparison.py -v
 PARTSIM_TEST_BINARY=/absolute/path/to/build/rtsim/rtsim \
     python -m unittest discover -s test -p test_same_slot_energy.py -v
 ```
@@ -192,6 +198,7 @@ The native test compares **every selected job per tick**, completion/miss
 counts and all energy-ledger totals for GLOBAL-AB and GLOBAL-AN with
 high/low variable harvest including exact threshold, spill, blocking,
 nonblocking bypass and deadlines. New-method tests verify rollback on
-PALAP failure, overlapping windows, finite-capacity reservation insertion,
-partition completeness on small cases, independent trajectory replay,
-release cutoff, conservation and paired-input consistency.
+PALAP failure, shared-core occupancy in overlapping windows,
+finite-capacity reservation insertion, partition completeness on small
+cases, independent trajectory replay, release cutoff, conservation and
+paired-input consistency.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paired HEARTS-1C and partitioned/global ASAP-BLOCK experiments."""
+"""Paired HEARTS and partitioned/global ASAP-BLOCK experiments."""
 from __future__ import annotations
 
 import argparse
@@ -19,14 +19,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from experiments.hearts_1c.replay import Task, Workload, run_method
+from experiments.hearts.replay import Task, Workload, run_method
 from experiments.pipeline import task_generation as perf_g, scheduler_load_cross as existing
 
 SUITES = {
-    "hearts": (4, ("HEARTS-1C", "GLOBAL-AB", "GLOBAL-AN")),
+    "hearts": (10, ("HEARTS", "GLOBAL-AB", "GLOBAL-AN")),
     "partitioned": (10, ("PARTITIONED-AB", "GLOBAL-AB")),
 }
-MODEL = "hearts-1c-comparison-same-slot-exact-v1"
+MODEL = "hearts-comparison-same-slot-exact-v2"
 NORMALIZATION_HORIZON = existing.FORMAL_NORMALIZATION_HORIZON
 
 
@@ -193,14 +193,16 @@ def main() -> None:
     config = dict(model=MODEL, suites=suites, cells=[c.label() for c in cells],
                   horizon=horizon, samples_per_cell=count, seed=args.seed,
                   workers=args.workers, prepare_workers=args.prepare_workers,
-                  processors=4, deadlines="implicit", priority="RM",
+                  processors=4, task_counts={suite: SUITES[suite][0] for suite in suites},
+                  deadlines="implicit", priority="RM",
                   energy_timing="same-slot", energy_arithmetic="exact_rational",
                   utilization_sampler="bounded-simplex",
+                  hearts_partition="utilization_only",
                   forecast="perfect_within_window", static_energy="zero",
                   release_cutoff="horizon-max_period", normalization_horizon=NORMALIZATION_HORIZON,
                   code_sha256={
                       str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
-                      for p in (Path(__file__).resolve(), ROOT/"experiments/hearts_1c/replay.py",
+                      for p in (Path(__file__).resolve(), ROOT/"experiments/hearts/replay.py",
                                 ROOT/"experiments/common/global_task_generator.py",
                                 ROOT/"experiments/common/paths.py", ROOT/"experiments/common/energy_manager.py",
                                 ROOT/"experiments/common/solar_data_loader.py",
@@ -220,7 +222,7 @@ def main() -> None:
                 utilizations=tuple(sorted({c.uc for c in cells})),
                 count=count, processors=4, tasks=n, period_min=perf_g.PERIOD_MIN_MS,
                 period_max=perf_g.PERIOD_MAX_MS, min_task_util=perf_g.MIN_TASK_UTILIZATION,
-                max_task_util=Fraction("99/100") if suite == "hearts" else perf_g.MAX_TASK_UTILIZATION,
+                max_task_util=perf_g.MAX_TASK_UTILIZATION,
                 tolerance=perf_g.UTILIZATION_TOLERANCE, prepare_workers=args.prepare_workers,
                 deadline_mode="implicit", initial_energy_rule="zero",
                 utilization_sampler="bounded-simplex",
