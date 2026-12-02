@@ -69,12 +69,11 @@ EDF utilization limit; neither Celebi method is run for that workload.
   positive supply for harvest, marks unaffordable zero-supply slots, and
   admits complete jobs in EDF order in the remaining zero-supply slots. For
   the jobs still pending it proceeds by decreasing deadline, trying
-  positive-supply slots from latest to earliest. If those replacements
-  alone cannot fit the whole job, it retries with the remaining empty
-  zero-supply slots followed by the same replacement candidates. A trial
-  must leave all later committed debits feasible and is rolled back if the
-  full job does not fit. The approximate schedulability conditions in the
-  paper are implemented as direct time and energy checks on the reservations.
+  positive-supply slots from latest to earliest. A trial must leave all later
+  committed debits feasible. A job remains unassigned if the trial falls short
+  of its full execution demand, and the trial is rolled back. The approximate
+  schedulability conditions in the paper are implemented as direct time and
+  energy checks on the reservations.
 - Online uses a CPU-only ALAP reservation table computed by EDF in reversed
   time. This gives jobs with later releases first choice of slots within
   their windows. A due reservation takes precedence when its slot is
@@ -83,9 +82,8 @@ EDF utilization limit; neither Celebi method is run for that workload.
   unscheduled jobs in EDF order against free time up to their deadlines.
   On an unreserved slot at or below the supply threshold, an affordable
   reserved job can start ahead of its next reserved slot. The earliest
-  such reservation is used, and that reservation is consumed. If none can
-  run, the core rechecks the unscheduled list on that low-supply slot.
-  Otherwise the core harvests, or does NOP when the share is zero. Remaining work drops at
+  such reservation is used and consumed. If no early reservation fits, the
+  core harvests, or does NOP when the share is zero. Remaining work drops at
   its deadline. The online decision receives only the current supply and
   battery state, while ALAP uses the known periodic task parameters.
 - EDF orders by deadline, then release time, then input task order. The
