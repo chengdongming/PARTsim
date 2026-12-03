@@ -126,6 +126,13 @@ class SchedulerTests(unittest.TestCase):
         self.assertEqual(result["mapping"], [0, 0])
         self.assertTrue(result["wholepass"])
 
+    def test_hearts_partition_accepts_existing_task_labels(self):
+        tasks = [Task("", 1, 3, F(1)), Task("0", 1, 4, F(1))]
+        work = Workload.create(tasks, 2, [2] * 6, 0, 2, release_cutoff=1)
+        result = run_method(work, "HEARTS")
+        self.assertTrue(result["wholepass"])
+        self.assertEqual(result["mapping"], [0, 1])
+
     def test_ab_prefix_vs_an_bypass_vs_dedicated(self):
         w = Workload.create([Task("expensive", 1, 2, F(4)), Task("cheap", 1, 3, F(1))],
                             2, [1, 4, 0, 0], 0, 5, release_cutoff=1)
@@ -258,6 +265,13 @@ class GeneratorTests(unittest.TestCase):
 
 
 class PairingTests(unittest.TestCase):
+    def test_hearts_and_celebi_share_the_balanced_partition(self):
+        tasks = [Task("short", 1, 4, F(1)), Task("heavy", 3, 5, F(1)), Task("long", 1, 6, F(1))]
+        work = Workload.create(tasks, 2, [4] * 8, 0, 8, release_cutoff=1)
+        mappings = {row["method"]: row["mapping"] for row in run_baselines(work, F(1))}
+        for method in ("HEARTS", "CELEBI-OFFLINE", "CELEBI-ONLINE"):
+            self.assertEqual(tuple(mappings[method]), (1, 0, 1))
+
     def test_baselines_share_the_jobset_and_paired_denominator(self):
         work = Workload.create([Task("a", 1, 2, F(1)), Task("b", 1, 5, F(1))],
                                2, [4] * 10, 4, 8)

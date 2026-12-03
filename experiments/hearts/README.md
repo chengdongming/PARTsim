@@ -74,11 +74,11 @@ rule with different CPU placement policies.
 
 ## Scheduling rules
 
-**HEARTS** first groups tasks with a deterministic backtracking search
-that tries the most loaded cores first. It uses the first fixed assignment
-with total utilization at most one on each core. If no assignment exists,
-report `NO_CPU_PARTITION`. The window planner checks job deadlines for the
-chosen assignment.
+**HEARTS** uses the same deterministic partition search as both Celebi
+variants. It considers tasks in descending utilization order and tries the
+least-loaded cores first. Each core's total utilization must be at most one.
+If no assignment exists, report `NO_CPU_PARTITION`. The window planner checks
+job deadlines for the chosen assignment.
 
 The window width is the largest period. Process tasks in priority order
 and their complete jobs in release order. To place a unit of execution,
