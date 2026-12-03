@@ -94,10 +94,10 @@ class CelebiPaperExamples(unittest.TestCase):
 
     def test_threshold_uses_previous_period_only_and_ignores_zero_as_charger(self):
         period = _ThresholdPeriod()
-        period.miss(Job(0, 0, 10, 2, 4))
+        period.miss(Job(0, 0, 10, 2, 4), executed=1)
         period.observe(0, True)
         self.assertEqual(period.updated(1, 1), 1)
-        self.assertEqual(period.updated(1, 9), 0)
+        self.assertEqual(period.updated(1, 5), 0)
         period.observe(4, False)
         for _ in range(4):
             period.observe(0, True)
@@ -108,6 +108,14 @@ class CelebiPaperExamples(unittest.TestCase):
                         hyperperiod=3, trace=True)
         self.assertEqual([s["threshold"] for s in core["slots"]], [1] * 3 + [0] * 3)
         self.assertEqual(core["jobs"][1]["completion"], 4)
+
+    def test_threshold_compares_against_energy_spent_by_partial_job(self):
+        replay = run_core([Job(0, 0, 4, 3, 3)], [6, 0, 0, 8], 0, 20, online=True,
+                          threshold=1, hyperperiod=4)
+        self.assertEqual(replay["deadline_misses"], 1)
+        self.assertEqual(replay["spent_energy"], 6)
+        self.assertEqual(replay["final_energy"], 8)
+        self.assertEqual(replay["final_threshold"], 0)
 
     def test_online_prefix_ignores_future_supply(self):
         tasks = [Task("a", 1, 3, 2), Task("b", 2, 4, 1)]
