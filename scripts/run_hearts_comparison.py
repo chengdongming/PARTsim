@@ -286,6 +286,7 @@ def main() -> None:
     if args.suite == "baselines":
         config.update(priority="method_specific", energy_timing="method_specific",
                       forecast="method_specific", celebi_threshold_per_core_j=str(celebi_threshold))
+    if any("HEARTS" in SUITES[suite][1] for suite in suites):
         path = ROOT / "experiments/celebi/replay.py"
         config["code_sha256"][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     (root/"config.json").write_text(json.dumps(config, indent=2)+"\n", encoding="utf-8")

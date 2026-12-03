@@ -11,6 +11,9 @@ from math import lcm
 from time import perf_counter_ns
 from typing import Sequence
 
+from experiments.celebi.replay import Task as CelebiTask
+from experiments.celebi.replay import partition_tasks as partition_celebi_tasks
+
 METHODS = ("HEARTS", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB")
 
 
@@ -381,8 +384,16 @@ def run_method(work: Workload, method: str, *, details: bool = False) -> dict:
     reason = None
     if method in ("HEARTS", "PARTITIONED-AB"):
         partition_started = perf_counter_ns()
-        mapping = partition_tasks(work.tasks, work.processors,
-                                  require_rm_feasibility=method == "PARTITIONED-AB")
+        if method == "HEARTS":
+            mapping = partition_celebi_tasks(
+                [
+                    CelebiTask(str(task_index), task.C, task.T, Fraction(task.energy))
+                    for task_index, task in enumerate(work.tasks)
+                ],
+                work.processors,
+            )
+        else:
+            mapping = partition_tasks(work.tasks, work.processors)
         stats["partition_ns"] = perf_counter_ns() - partition_started
         if mapping is None:
             slots = None
