@@ -89,8 +89,10 @@ EDF utilization limit; neither Celebi method is run for that workload.
 - EDF orders by deadline, then release time, then input task order. The
   offline backward pass reverses that order. ALAP orders by release, then
   deadline, then input task order, all descending. Threshold updates use each
-  core's own hyperperiod and the paper's two triggers. The lowest
-  **positive** offer determines charging duration in the NOP trigger,
+  core's own hyperperiod and the two triggers in Section VII-A. The first
+  trigger uses energy already spent by jobs that missed their deadlines. The
+  NOP trigger uses the full execution and energy requirements of the longest
+  missed job. The lowest **positive** offer determines charging duration,
   rounded up to whole slots. The minimum observed offer, including zero,
   is used for the threshold update. Equal longest misses are tied by
   larger energy demand.

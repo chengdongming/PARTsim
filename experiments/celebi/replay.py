@@ -196,8 +196,8 @@ class _ThresholdPeriod:
     minimum: int | None = None
     minimum_positive: int | None = None
     nop_slots: int = 0
-    max_missed_energy: int | None = None
-    longest_miss: tuple[int, int] = (0, 0)  # (runtime, energy), tie by energy
+    max_missed_energy_spent: int | None = None
+    longest_miss: tuple[int, int] = (0, 0)  # (runtime, full energy demand)
 
     def observe(self, h: int, nop: bool) -> None:
         self.minimum = h if self.minimum is None else min(self.minimum, h)
@@ -205,20 +205,20 @@ class _ThresholdPeriod:
             self.minimum_positive = h if self.minimum_positive is None else min(self.minimum_positive, h)
         self.nop_slots += int(nop)
 
-    def miss(self, job: Job) -> None:
-        demand = job.C * job.cost
-        self.max_missed_energy = max(self.max_missed_energy or 0, demand)
-        self.longest_miss = max(self.longest_miss, (job.C, demand))
+    def miss(self, job: Job, *, executed: int) -> None:
+        spent = executed * job.cost
+        self.max_missed_energy_spent = max(self.max_missed_energy_spent or 0, spent)
+        self.longest_miss = max(self.longest_miss, (job.C, job.C * job.cost))
 
     def updated(self, threshold: int, energy: int) -> int:
-        if self.max_missed_energy is None or self.minimum is None:
+        if self.max_missed_energy_spent is None or self.minimum is None:
             return threshold
         runtime, demand = self.longest_miss
         rate = self.minimum_positive
         # A zero-supply slot is NOP, not a charging job. With no positive
         # rate, a positive demand cannot be charged in finite time.
         charging = (demand + rate - 1) // rate if rate else (0 if demand == 0 else None)
-        if energy > self.max_missed_energy + self.minimum or (
+        if energy > self.max_missed_energy_spent + self.minimum or (
             charging is not None and self.nop_slots > runtime + charging
         ):
             return self.minimum
@@ -291,7 +291,8 @@ class OnlineCore:
         self.period.observe(supply, ran is None and supply == 0)
         for j in self.deadlines.get(t + 1, ()):
             if j in self.active:
-                self.period.miss(self.jobs[j])
+                job = self.jobs[j]
+                self.period.miss(job, executed=job.C - self.remaining[j])
                 self.active.remove(j)
         if (t + 1) % self.hyperperiod == 0:
             self.threshold = self.period.updated(self.threshold, battery_after)
