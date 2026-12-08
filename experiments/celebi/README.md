@@ -8,7 +8,13 @@ Each core schedules at most one released job per slot. Jobs can be preempted
 on slot boundaries and can never migrate.
 
 On a platform with `m` cores, each core receives `1/m` of the total initial
-energy, optional total battery capacity, and offered energy in every slot.
+energy and offered energy in every slot. With finite storage, the command
+line replay defaults to demand-based capacities. First reserve enough
+capacity on each core for its most expensive execution slot and its
+initial charge, taking the larger of these requirements. Allocate the
+rest in proportion to each core's total average demand
+`sum(C * energy_per_slot / T)`. When all demands are zero, divide storage
+equally. The capacities sum to the requested total.
 The task energy costs and per-core threshold do not get divided. A core
 either pays for computation from its own pre-slot battery, or harvests its
 share for the next slot (NOP when the offered share is zero). There is no
@@ -22,6 +28,9 @@ paper's sufficiently large storage assumption.
 ```sh
 python scripts/run_celebi_comparison.py --input workload.json --output results/celebi.json --trace
 ```
+
+Select `--capacity-allocation equal` to reproduce the equal-capacity
+configuration.
 
 Example workload with four cores and two periodic tasks:
 
@@ -51,12 +60,16 @@ Every release must occur before that cutoff and every released job's
 deadline must fit within the trace. The full energy trace is still replayed.
 
 Output contains the fixed task-to-core map, both per-job and taskset-level
-deadline results, and per-core energy accounting. `captured_energy` is
+deadline results, the capacity allocation, and `core_capacities` in
+core order. The scalar `core_capacity` is available when all capacities
+are equal. `captured_energy` is
 gross harvest in harvesting slots and includes `spilled_energy`.
 `foregone_energy` is the offered share forgone in computing slots.
 `--trace` also records each slot's action, battery and threshold.
 `NO_CPU_PARTITION` means that no static partition satisfies the energy-free
 EDF utilization limit; neither Celebi method is run for that workload.
+`NO_CAPACITY_ALLOCATION` means that the total battery under the demand
+rule is smaller than the sum of the per-core minimums.
 
 ## Algorithm decisions
 

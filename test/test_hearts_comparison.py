@@ -265,6 +265,16 @@ class GeneratorTests(unittest.TestCase):
 
 
 class PairingTests(unittest.TestCase):
+    def test_baselines_record_the_demand_capacity_of_each_celebi_core(self):
+        work = Workload.create([Task("light", 1, 2, F(1)), Task("heavy", 1, 2, F(5))],
+                               2, [20, 0, 20, 0, 0], 0, 8, release_cutoff=3)
+        rows = run_baselines(work, F(1), "demand")
+        self.assertEqual(len(rows), 4)
+        for row in rows[2:]:
+            self.assertEqual(row["capacity_allocation"], "demand")
+            self.assertEqual(row["core_capacities_j"], ["4/3", "20/3"])
+            self.assertTrue(row["wholepass"])
+
     def test_hearts_and_celebi_share_the_balanced_partition(self):
         tasks = [Task("short", 1, 4, F(1)), Task("heavy", 3, 5, F(1)), Task("long", 1, 6, F(1))]
         work = Workload.create(tasks, 2, [4] * 8, 0, 8, release_cutoff=1)

@@ -6,6 +6,8 @@ from fractions import Fraction
 from math import lcm
 from typing import Iterable, Sequence
 
+CAPACITY_ALLOCATIONS = ("equal", "demand")
+
 
 @dataclass(frozen=True)
 class Task:
@@ -74,6 +76,36 @@ def partition_tasks(tasks: Sequence[Task], processors: int) -> tuple[int, ...] |
         return False
 
     return tuple(mapping) if assign(0) else None
+
+
+def demand_core_capacities(tasks: Sequence[Task], mapping: Sequence[int], processors: int,
+                           capacity: int | Fraction, *, initial: int | Fraction = 0) -> tuple[Fraction, ...] | None:
+    """Reserve each core's peak one-slot debit, then split remaining capacity by demand.
+
+    The existing equal initial charge must also fit. Return None if the
+    total capacity cannot meet these minimums on the given partition.
+    """
+    capacity, initial = _task_energy(capacity), _task_energy(initial)
+    if type(processors) is not int or processors < 1 or not 0 <= initial <= capacity:
+        raise ValueError("positive processor count and 0 <= initial <= capacity required")
+    minimums = [initial / processors] * processors
+    demand = [Fraction(0)] * processors
+    for task, core in zip(tasks, mapping, strict=True):
+        if type(core) is not int or not 0 <= core < processors:
+            raise ValueError("task is assigned to an invalid core")
+        cost = _task_energy(task.energy_per_slot)
+        if cost < 0 or not 0 < task.C <= task.T:
+            raise ValueError("expected periodic tasks with 0 < C <= T and nonnegative energy")
+        minimums[core] = max(minimums[core], cost)
+        demand[core] += cost * Fraction(task.C, task.T)
+    remaining = capacity - sum(minimums)
+    if remaining < 0:
+        return None
+    total_demand = sum(demand)
+    if not total_demand:
+        return (capacity / processors,) * processors
+    return tuple(minimum + remaining * weight / total_demand
+                 for minimum, weight in zip(minimums, demand, strict=True))
 
 
 # An interval accepts x >= required and maps x to min(x + delta, ceiling).
@@ -351,8 +383,10 @@ def run_core(jobs: Sequence[Job], supply: Sequence[int], initial: int, capacity:
 def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Fraction],
             *, initial: int | Fraction = 0, capacity: int | Fraction | None = None,
             threshold: int | Fraction = 1, trace: bool = False,
-            release_cutoff: int | None = None) -> dict:
+            release_cutoff: int | None = None, capacity_allocation: str = "equal") -> dict:
     """Run both variants on one fixed partition with an optional release cutoff."""
+    if capacity_allocation not in CAPACITY_ALLOCATIONS:
+        raise ValueError(f"unknown capacity allocation {capacity_allocation!r}")
     mapping = partition_tasks(tasks, processors)
     offered = tuple(map(_task_energy, harvest))
     initial, threshold = _task_energy(initial), _task_energy(threshold)
@@ -367,24 +401,32 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
         or any(((release_cutoff - 1) // t.T + 1) * t.T > horizon for t in tasks)
     ):
         raise ValueError("release cutoff must leave every released job's deadline within the horizon")
+    allocation = capacity_allocation if capacity is not None else "equal"
     result = dict(model="celebi-partitioned-exclusive-v1", processors=processors, horizon=horizon,
-                  tasks=[task.name for task in tasks], task_to_core=mapping)
+                  tasks=[task.name for task in tasks], task_to_core=mapping, capacity_allocation=allocation)
     if release_cutoff is not None:
         result["release_cutoff"] = release_cutoff
     if mapping is None:
         return dict(result, status="NO_CPU_PARTITION", methods={})
 
-    # Equal, private shares. A busy core's portion is lost even if another
-    # core's battery has room. Scale exactly instead of rounding on division.
+    capacities = (battery_limit / processors,) * processors
+    if allocation == "demand":
+        capacities = demand_core_capacities(tasks, mapping, processors, battery_limit, initial=initial)
+        if capacities is None:
+            return dict(result, status="NO_CAPACITY_ALLOCATION", methods={})
+
+    # Initial charge and offered supply have equal private shares.
+    # A computing core forgoes its current offer.
     supply = tuple(h / processors for h in offered)
-    start, cap = initial / processors, battery_limit / processors
+    start = initial / processors
     costs = tuple(_task_energy(task.energy_per_slot) for task in tasks)
-    scale = lcm(*(x.denominator for x in (*supply, *costs, start, cap, threshold)))
+    scale = lcm(*(x.denominator for x in (*supply, *costs, *capacities, start, threshold)))
 
     def units(x: Fraction) -> int:
         return x.numerator * (scale // x.denominator)
 
     slot_supply = tuple(map(units, supply))
+    core_capacities = tuple(map(units, capacities))
     by_core = [[] for _ in range(processors)]
     periods = [[] for _ in range(processors)]
     for i, task in enumerate(tasks):
@@ -396,7 +438,7 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
 
     methods = {}
     for name, online in (("CELEBI-OFFLINE", False), ("CELEBI-ONLINE", True)):
-        cores = [run_core(jobs, slot_supply, units(start), units(cap), online=online,
+        cores = [run_core(jobs, slot_supply, units(start), core_capacities[core], online=online,
                           threshold=units(threshold), hyperperiod=lcm(*periods[core]),
                           trace=trace) for core, jobs in enumerate(by_core)]
         total = sum(core["jobs_total"] for core in cores)
@@ -407,5 +449,6 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
                              deadline_misses=missed, deadline_miss_rate=missed / total,
                              wholepass=missed == 0, first_deadline_miss=first, cores=cores)
     return dict(result, status="EVALUATED", energy_scale=scale, core_initial_energy=units(start),
-                core_capacity=units(cap), core_initial_threshold=units(threshold),
+                core_capacity=core_capacities[0] if len(set(core_capacities)) == 1 else None,
+                core_capacities=core_capacities, core_initial_threshold=units(threshold),
                 capacity_limited=capacity is not None, methods=methods)

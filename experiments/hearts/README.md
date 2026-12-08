@@ -39,8 +39,10 @@ rule with different CPU placement policies.
   execution cost `p[s]`, require `p[s] <= b[s]+h[s]`; then
   `b[s+1] = min(capacity, b[s]+h[s]-p[s])`. Spill is the surplus above
   capacity after current-slot expenditure.
-- Both Celebi variants receive one quarter of the offered energy and
-  capacity per core. Each core either executes a job using its own
+- Both Celebi variants receive one quarter of the offered energy per core.
+  The default capacity rule reserves each core's peak one-slot energy and
+  divides the remainder by the cores' average energy demands. Each core
+  either executes a job using its own
   pre-slot battery or collects its energy share. In `baselines`, all
   four methods see identical total offered energy and total capacity.
   The measured differences include each method's placement, storage and
@@ -164,9 +166,11 @@ treated as completed.
 
 With `--suite baselines`, use `--celebi-threshold` to set the initial
 per-core threshold of Celebi-Online in joules. The default is the
-standalone replay value of 1. The selected value is recorded in
-`config.json`. The `both` selection runs the `hearts` and `partitioned`
-suites.
+standalone replay value of 1. Use `--celebi-capacity-allocation equal`
+to reproduce the equal-capacity configuration. The selected threshold and
+allocation rule are recorded in `config.json`, and the resulting capacity
+of each Celebi core is recorded in `core_capacities_j`. The `both`
+selection runs the `hearts` and `partitioned` suites.
 
 ## Read results
 
