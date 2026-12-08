@@ -207,6 +207,41 @@ empty because its replay currently measures feasibility and metrics in
 the same loop. Use `--workers 1` for less-confounded timing comparisons
 of the instrumented methods.
 
+## Schedulability-test acceptance ratio
+
+[Bini and Buttazzo (2004), Section 6](https://doi.org/10.1109/TC.2004.103)
+divide the number of task sets accepted by the test under evaluation by
+the number accepted by an exact schedulability test for the same problem.
+The four-profile archives provide finite-run WholePass outcomes. Computing
+acceptance for those inputs requires the test and exact verdicts for the
+chosen scheduling, release and energy model.
+
+Run the acceptance summary once both decision files are available.
+
+```sh
+python scripts/analyze_schedulability_acceptance.py \
+  --test-results test_verdicts.jsonl --exact-results exact_verdicts.jsonl \
+  --output acceptance_rates.csv
+```
+
+Each JSON line contains `model` (the supply profile), `uc`, `ue`, `method`
+and `case_id` as strings. Use the same identifiers in both files. A
+`case_id` identifies one sampled case in one load cell, including its
+target scheduling policy, tasks, priority rules, admissible releases,
+supply, storage, and observation interval if applicable. Tests of the same
+case use the same `case_id` and exact verdict. Use `method` to label the test.
+The test file also contains `test_accepted`, and the exact file contains
+`exact_schedulable`, both as JSON booleans. Include a row for each planned
+case in both files and retain the exact checker's version and model with
+those results.
+
+The CSV reports both counts and the ratio per load cell, per computation
+load, and per profile and method. If the exact test accepts zero cases in
+a group, its ratio cell is empty. Each group totals the paired counts
+before division. The analyzer rejects missing or unresolved verdicts,
+duplicate cases, conflicting load cells or exact verdicts for the same
+case, and a test acceptance contradicted by the exact check.
+
 ## Verify
 
 ```bash
