@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -30,6 +31,7 @@
 #include <rtsim/json_trace.hpp>
 #include <rtsim/mrtkernel.hpp>
 #include <rtsim/task.hpp>
+#include <rtsim/yaml.hpp>
 
 #define private public
 #define protected public
@@ -437,7 +439,8 @@ void replaceExactlyOnce(
         source.find(needle, position + needle.size()) !=
             std::string::npos) {
         throw std::runtime_error(
-            "exclusive-horizon system template placeholder mismatch");
+            "expected exactly one occurrence in the exclusive-horizon "
+            "system template of\n" + needle);
     }
     source.replace(position, needle.size(), replacement);
 }
@@ -464,19 +467,25 @@ std::string systemConfigFor(const std::string &scheduler_id) {
         config,
         "      scheduler: gpfp_asap_block\n",
         "      scheduler: " + scheduler_id + "\n");
-    replaceExactlyOnce(
-        config,
-        "  day_of_year: 187\n"
-        "  time_of_day_ms: 21900000\n"
-        "  base_harvesting_rate: 0.054\n"
-        "  harvesting_scale: 1.0\n"
-        "\n"
-        "  use_real_solar_data: true\n"
-        "  solar_data_file: \"data/processed/shenyang_solar_minute.csv\"\n"
-        "  pv_efficiency: 0.18\n"
-        "  pv_area_m2: 1.0\n"
-        "\n",
-        "");
+
+    // The enabled profile uses its built-in piecewise source. Remove the
+    // legacy inputs so this test never initializes a solar CSV loader.
+    const std::regex energy_management(
+        R"(^energy_management:[^\n]*\n(?:[ \t#][^\n]*\n|\r?\n)*)",
+        std::regex::multiline);
+    std::smatch energy_section;
+    if (!std::regex_search(config, energy_section, energy_management)) {
+        throw std::runtime_error(
+            "exclusive-horizon system template is missing energy_management");
+    }
+    const std::regex legacy_solar_fields(
+        R"(^  (day_of_year|time_of_day_ms|start_offset_minutes|base_harvesting_rate|)"
+        R"(harvesting_scale|use_real_solar_data|solar_data_file|pv_efficiency|pv_area_m2):[^\n]*(?:\n|$))",
+        std::regex::multiline);
+    const std::string energy_config =
+        std::regex_replace(energy_section.str(), legacy_solar_fields, "");
+    config.replace(
+        energy_section.position(), energy_section.length(), energy_config);
     return config;
 }
 
@@ -715,6 +724,28 @@ TYPED_TEST(
     expectPublishedEndToEndTrace<TypeParam>();
 }
 
+std::string traceWithCanonicalCpuIds(const std::string &trace) {
+    // MRTKernel traverses CPUs in pointer order. Match each of the four
+    // identical cores by first use and retain that mapping for the whole run.
+    const std::regex cpu_id_field(R"("cpu_id": ([0-3])(?=[,}]))");
+    std::array<int, 4> canonical_ids;
+    canonical_ids.fill(-1);
+    int next_cpu_id = 0;
+    std::string canonical_trace = trace;
+    const std::sregex_iterator end;
+    for (std::sregex_iterator field(trace.cbegin(), trace.cend(), cpu_id_field);
+         field != end; ++field) {
+        const auto position = field->position(1);
+        const int cpu_id = trace[position] - '0';
+        int &canonical_id = canonical_ids[cpu_id];
+        if (canonical_id < 0) {
+            canonical_id = next_cpu_id++;
+        }
+        canonical_trace[position] = static_cast<char>('0' + canonical_id);
+    }
+    return canonical_trace;
+}
+
 TEST(PriorityEnergyQuietStdout,
      EnvironmentSwitchPreservesStructuredTraceAndDefaultOutput) {
     TemporaryRegressionDirectory temporary;
@@ -722,6 +753,13 @@ TEST(PriorityEnergyQuietStdout,
     const auto taskset_path = temporary.path() / "tasks.yml";
     writeFile(system_path, systemConfigFor("gpfp_asap_block"));
     writeFile(taskset_path, activeTaskset());
+
+    const auto settings = yaml::parse(system_path.string());
+    const auto islands = settings->get("cpu_islands");
+    ASSERT_EQ(islands->size(), 1u);
+    const auto island = islands->get(0u);
+    ASSERT_EQ(island->get("numcpus")->get(), "4");
+    ASSERT_EQ(island->get("kernel")->get("task_placement")->get(), "global");
 
     const auto default_trace = temporary.path() / "default-trace.json";
     const auto default_stdout = temporary.path() / "default-stdout.txt";
@@ -761,7 +799,9 @@ TEST(PriorityEnergyQuietStdout,
         << readFile(quiet_stderr);
     EXPECT_TRUE(readFile(quiet_stdout).empty());
     const std::string quiet_trace_contents = readFile(quiet_trace);
-    EXPECT_EQ(quiet_trace_contents, readFile(default_trace));
+    EXPECT_TRUE(traceWithCanonicalCpuIds(quiet_trace_contents) ==
+                traceWithCanonicalCpuIds(readFile(default_trace)))
+        << "structured traces differ after aligning the homogeneous CPU IDs";
     EXPECT_NE(
         quiet_trace_contents.find("\"trace_schema_version\": 3"),
         std::string::npos);
