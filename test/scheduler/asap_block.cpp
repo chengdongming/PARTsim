@@ -11,6 +11,7 @@
 #include <metasim/simul.hpp>
 
 #include <rtsim/cpu.hpp>
+#include <rtsim/json_trace.hpp>
 #include <rtsim/mrtkernel.hpp>
 #include <rtsim/scheduler/gpfp_asap_block_scheduler.hpp>
 #include <rtsim/task.hpp>
@@ -101,6 +102,18 @@ public:
     int getScheduleCount() const { return _schedule_count; }
 };
 
+class RemainingTimeReadCountingTask : public DispatchTestTask {
+public:
+    using DispatchTestTask::DispatchTestTask;
+
+    double getRemainingWCET(double capacity = 1.0) const override {
+        ++remaining_time_reads;
+        return DispatchTestTask::getRemainingWCET(capacity);
+    }
+
+    mutable int remaining_time_reads = 0;
+};
+
 class TestActionEvent : public MetaSim::Event {
 private:
     std::function<void()> _action;
@@ -174,6 +187,12 @@ public:
                                       std::move(selected),
                                       reserved_energy,
                                       stopped_by_energy);
+    }
+
+    static void suspendUnselected(
+        ASAPBlockScheduler &scheduler,
+        const std::vector<AbsRTTask *> &active_jobs) {
+        scheduler.suspendUnselectedRunningJobs(active_jobs);
     }
 
     static void cancelAutomaticTick(
@@ -389,6 +408,47 @@ TEST(ASAPBlockScheduler, CurrentTickReleaseDisplacesLowerPriorityJob) {
     EXPECT_EQ(selected.front(), &high);
     EXPECT_EQ(std::find(selected.begin(), selected.end(), &low),
               selected.end());
+}
+
+TEST(ASAPBlockScheduler, DescheduleTraceReusesEvaluatedCandidates) {
+    auto &simulation = MetaSim::Simulation::getInstance();
+    JSONTrace trace("/tmp/partsim_asap_block_deschedule_trace_candidates.json");
+    ASAPBlockScheduler scheduler;
+    scheduler.setTraceLogger(&trace);
+    CPU cpu("asap-block-deschedule-trace-cpu", nullptr);
+    MRTKernel kernel(&scheduler, std::set<CPU *>{&cpu});
+    RemainingTimeReadCountingTask low(20, "asap-block-deschedule-trace-low");
+    DispatchTestTask high(5, "asap-block-deschedule-trace-high");
+    kernel.addTask(low, "period=20,wcet=1,workload=control");
+    kernel.addTask(high, "period=5,wcet=1,workload=control");
+
+    simulation.initSingleRun();
+    ASAPBlockSchedulerTestPeer::cancelAutomaticTick(scheduler);
+    low.releaseAt(Tick(0));
+    kernel.onArrival(&low);
+    ASAPBlockSchedulerTestPeer::freeze(scheduler, Tick(0), {&low}, 0.0, false);
+    kernel.dispatch();
+    simulation.run_to(Tick(0));
+    EXPECT_EQ(kernel.getTask(&cpu), &low);
+
+    TestActionEvent preempt([&]() {
+        const Tick tick = simulation.getTime();
+        high.releaseAt(tick);
+        kernel.onArrival(&high);
+        const auto active = ASAPBlockSchedulerTestPeer::collect(scheduler, tick);
+        EXPECT_NE(std::find(active.begin(), active.end(), &low), active.end());
+        ASAPBlockSchedulerTestPeer::freeze(scheduler, tick, {&high}, 0.0, false);
+
+        const int reads_before_suspend = low.remaining_time_reads;
+        ASAPBlockSchedulerTestPeer::suspendUnselected(scheduler, active);
+        EXPECT_EQ(low.remaining_time_reads, reads_before_suspend);
+    });
+    preempt.post(Tick(1));
+    simulation.run_to(Tick(1));
+
+    EXPECT_EQ(kernel.getTask(&cpu), &high);
+    EXPECT_FALSE(low.isExecuting());
+    simulation.endSingleRun();
 }
 
 TEST(ASAPBlockScheduler, NoSameTickBackfillAfterCompletion) {

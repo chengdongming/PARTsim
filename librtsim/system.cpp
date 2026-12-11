@@ -183,6 +183,7 @@ namespace RTSim {
                     basename_cpu + std::to_string(cnt_cpus);
 
                 cpu = make_cpu(cpuname);
+                cpu->setIndex(cnt_cpus);
                 cpu->setIsland(island.get());
                 cpu->setWorkload("idle");
 

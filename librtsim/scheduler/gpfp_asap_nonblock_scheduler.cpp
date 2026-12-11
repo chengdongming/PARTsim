@@ -580,14 +580,17 @@ namespace RTSim {
         const int total_cpus = static_cast<int>(running_tasks_map.size());
         const double epsilon = 1e-9;
         std::set<AbsRTTask *> energy_blocked_tasks;
+        std::size_t energy_comparison_count = 0;
         for (AbsRTTask *task : active_tasks) {
             if (static_cast<int>(_dispatch_selection_order.size()) >= total_cpus) {
                 break;
             }
 
             const double unit_energy = getConfiguredUnitEnergyForTask(task);
+            ++energy_comparison_count;
             if (reserved_energy + unit_energy > _current_energy + epsilon) {
-                if (observe_summary_this_tick) {
+                if (observe_summary_this_tick ||
+                    (_trace_logger && running_tasks.count(task) > 0)) {
                     energy_blocked_tasks.insert(task);
                 }
                 if (!highest_priority_energy_blocked_task) {
@@ -699,7 +702,8 @@ namespace RTSim {
                 _current_energy * 1000.0,
                 makeASAPNonBlockTraceJobs(active_tasks, _task_models),
                 makeASAPNonBlockTraceJobs(_dispatch_selection_order, _task_models),
-                decision_reason);
+                decision_reason,
+                energy_comparison_count);
             std::vector<AbsRTTask *> continuing_tasks;
             for (AbsRTTask *task : _dispatch_selection_order) {
                 if (running_tasks.count(task) > 0) {
@@ -743,6 +747,16 @@ namespace RTSim {
                 continue;
             }
             setSuspendReason(task, _energy_depleted ? "insufficient_energy" : "preemption");
+            if (_trace_logger) {
+                const char *reason = "unknown";
+                if (energy_blocked_tasks.count(task) > 0) {
+                    reason = "insufficient_energy";
+                } else if (std::find(active_tasks.begin(), active_tasks.end(), task) !=
+                           active_tasks.end()) {
+                    reason = "preemption";
+                }
+                _trace_logger->noteDescheduleReason(*task, reason);
+            }
             _kernel->suspend(task);
         }
 

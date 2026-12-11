@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -274,6 +275,14 @@ namespace RTSim {
         std::map<AbsRTTask*, MetaSim::Tick> _task_start_times; // 任务开始执行时间
         std::map<AbsRTTask*, double> _task_start_consumed; // 任务开始时的累计消耗能量
 
+        struct PendingDescheduleReason {
+            MetaSim::Tick time;
+            MetaSim::Tick arrival;
+            std::string reason;
+        };
+        std::map<const AbsRTTask *, PendingDescheduleReason>
+            _pending_deschedule_reasons;
+
         // V83修复：跟踪已deadline miss的任务，避免重复记录descheduled事件
         std::set<AbsRTTask*> _deadline_missed_tasks;
         std::set<std::pair<AbsRTTask*, MetaSim::Tick::impl_t>>
@@ -427,7 +436,11 @@ namespace RTSim {
             double available_energy_mJ,
             const std::vector<SchedulerTraceJob> &ready_jobs,
             const std::vector<SchedulerTraceJob> &selected_jobs,
-            const std::string &decision_reason);
+            const std::string &decision_reason,
+            std::optional<std::size_t> energy_comparison_count = std::nullopt);
+
+        void noteDescheduleReason(const AbsRTTask &task,
+                                  const std::string &reason);
 
         void logEnergyBlock(
             const std::string &scheduler,

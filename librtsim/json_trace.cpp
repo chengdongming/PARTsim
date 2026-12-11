@@ -1154,6 +1154,7 @@ namespace RTSim {
         _run_generation = generation;
         _task_start_times.clear();
         _task_start_consumed.clear();
+        _pending_deschedule_reasons.clear();
         _deadline_missed_tasks.clear();
         _logged_deadline_misses.clear();
         _pending_forced_dline_miss.clear();
@@ -1711,7 +1712,8 @@ namespace RTSim {
         double available_energy_mJ,
         const std::vector<SchedulerTraceJob> &ready_jobs,
         const std::vector<SchedulerTraceJob> &selected_jobs,
-        const std::string &decision_reason) {
+        const std::string &decision_reason,
+        std::optional<std::size_t> energy_comparison_count) {
         if (!_semantic_trace_enabled ||
             (max_time >= 0 && SIMUL.getTime() >= max_time)) {
             return;
@@ -1729,6 +1731,9 @@ namespace RTSim {
         fd << ", \"selected_jobs\": ";
         writeSchedulerJobArray(selected_jobs);
         fd << ", \"decision_reason\": \"" << escapeJson(decision_reason) << "\"";
+        if (energy_comparison_count) {
+            fd << ", \"energy_comparison_count\": " << *energy_comparison_count;
+        }
         fd << "}";
     }
 
@@ -2544,6 +2549,8 @@ namespace RTSim {
         fd << "\"event_type\": \"scheduled\", ";
         fd << "\"task_name\": \"" << escapeJson(tt.getName()) << "\", ";
         fd << "\"arrival_time\": \"" << tt.getLastArrival() << "\"";
+        fd << ", \"cpu_id\": "
+           << (e.getCPU() >= 0 ? std::to_string(e.getCPU()) : "null");
 
         // ⭐ 添加能量信息
         writeEnergyInfo();
@@ -2574,10 +2581,28 @@ namespace RTSim {
         fd << "}";
     }
 
+    void JSONTrace::noteDescheduleReason(const AbsRTTask &task,
+                                        const std::string &reason) {
+        ensureCurrentRun();
+        _pending_deschedule_reasons.insert_or_assign(
+            &task, PendingDescheduleReason{
+                SIMUL.getTime(), task.getLastArrival(), reason});
+    }
+
     void JSONTrace::probe(DeschedEvt &e) {
         Task &tt = *(e.getTask());
         AbsRTTask *task = dynamic_cast<AbsRTTask*>(&tt);
         ensureCurrentRun();
+        std::string suspend_reason;
+        auto noted_reason = _pending_deschedule_reasons.find(task);
+        if (noted_reason != _pending_deschedule_reasons.end()) {
+            const auto &pending = noted_reason->second;
+            if (e.getCPU() >= 0 && pending.time == SIMUL.getTime() &&
+                pending.arrival == tt.getLastArrival()) {
+                suspend_reason = pending.reason;
+            }
+            _pending_deschedule_reasons.erase(noted_reason);
+        }
         if (shouldAccumulateLifecycleSummary() &&
             SIMUL.getTime() <= _observability_summary_horizon) {
             const auto release_time = tickValue(tt.getLastArrival());
@@ -2611,6 +2636,8 @@ namespace RTSim {
         fd << "\"event_type\": \"descheduled\", ";
         fd << "\"task_name\": \"" << escapeJson(tt.getName()) << "\", ";
         fd << "\"arrival_time\": \"" << tt.getLastArrival() << "\"";
+        fd << ", \"cpu_id\": "
+           << (e.getCPU() >= 0 ? std::to_string(e.getCPU()) : "null");
 
         // ⭐ 添加能量信息
         writeEnergyInfo();
@@ -2639,25 +2666,26 @@ namespace RTSim {
                 // 所以这个字段可能需要调度器提供额外接口
             }
 
-            // ⭐ V115修复：使用调度器记录的真正挂起原因，消灭"幽灵抢占"
             if (_energy_provider) {
-                std::string suspend_reason = _energy_provider->getSuspendReason(task);
-
-                if (suspend_reason == "energy_depleted" || suspend_reason == "insufficient_energy" ||
-                    suspend_reason == "early_abort_energy_depleted") {
-                    fd << ", \"preempted_by\": \"energy_insufficient\"";
-                    fd << ", \"reason\": \"insufficient_energy\"";
-                } else if (suspend_reason == "preemption") {
-                    fd << ", \"preempted_by\": \"higher_priority_task\"";
-                    fd << ", \"reason\": \"preemption\"";
-                } else {
-                    fd << ", \"preempted_by\": \"higher_priority_task\"";
-                    fd << ", \"reason\": \"preemption\"";
+                if (suspend_reason.empty() && e.getCPU() >= 0) {
+                    suspend_reason = _energy_provider->getSuspendReason(task);
                 }
-
-                // 清除挂起原因记录
                 _energy_provider->clearSuspendReason(task);
             }
+
+            const char *preempted_by = "unknown";
+            if (suspend_reason == "energy_depleted" ||
+                suspend_reason == "insufficient_energy" ||
+                suspend_reason == "early_abort_energy_depleted") {
+                suspend_reason = "insufficient_energy";
+                preempted_by = "energy_insufficient";
+            } else if (suspend_reason == "preemption") {
+                preempted_by = "higher_priority_task";
+            } else if (suspend_reason.empty()) {
+                suspend_reason = "unknown";
+            }
+            fd << ", \"preempted_by\": \"" << preempted_by << "\"";
+            fd << ", \"reason\": \"" << escapeJson(suspend_reason) << "\"";
 
             // 清除记录（任务被下处理机）
             _task_start_times.erase(task);

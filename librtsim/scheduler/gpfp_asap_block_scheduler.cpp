@@ -360,7 +360,8 @@ namespace RTSim {
                 available_energy * 1000.0,
                 makeASAPBlockTraceJobs(active_jobs, _task_models),
                 makeASAPBlockTraceJobs(selected, _task_models),
-                decision_reason);
+                decision_reason,
+                selected.size() + static_cast<std::size_t>(stopped_by_energy));
             std::vector<AbsRTTask *> continuing_tasks;
             if (_kernel) {
                 const std::set<AbsRTTask *> selected_set(
@@ -399,7 +400,7 @@ namespace RTSim {
                             stopped_by_energy);
 
         if (_kernel) {
-            suspendUnselectedRunningJobs();
+            suspendUnselectedRunningJobs(active_jobs);
 
             // A context switch started by an older selection must be rebound
             // to this tick's frozen prefix before normal dispatch fills CPUs.
@@ -568,7 +569,8 @@ namespace RTSim {
                          task) != _dispatch_selection_order.end();
     }
 
-    void ASAPBlockScheduler::suspendUnselectedRunningJobs() {
+    void ASAPBlockScheduler::suspendUnselectedRunningJobs(
+        const std::vector<AbsRTTask *> &active_jobs) {
         if (!_kernel) {
             return;
         }
@@ -584,11 +586,19 @@ namespace RTSim {
         }
 
         for (AbsRTTask *task : to_suspend) {
-            setSuspendReason(
-                task,
-                _selection_stopped_by_energy
-                    ? "insufficient_energy"
-                    : "preemption");
+            const char *reason = _selection_stopped_by_energy
+                ? "insufficient_energy"
+                : "preemption";
+            setSuspendReason(task, reason);
+            if (_trace_logger) {
+                // Reuse the candidates. Reading WCET again can sample a random
+                // instruction.
+                const bool was_candidate =
+                    std::find(active_jobs.begin(), active_jobs.end(), task) !=
+                    active_jobs.end();
+                _trace_logger->noteDescheduleReason(
+                    *task, was_candidate ? reason : "unknown");
+            }
             _kernel->suspend(task);
         }
     }
