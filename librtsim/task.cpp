@@ -530,6 +530,7 @@ namespace RTSim {
 
         // 安全处理：任务可能已被killOnMiss终止
         if (!isActive()) {
+            schedEvt.setCPU(-1);
             DBGPRINT("Task ", getName(), " is not active, skipping sched");
             return;
         }
@@ -568,21 +569,14 @@ namespace RTSim {
 
         // 安全处理：任务可能已被killOnMiss终止，此时不再是活动/执行状态
         if (!isActive() || !isExecuting()) {
+            deschedEvt.setCPU(-1);
             DBGPRINT("Task ", getName(), " is not active/executing, skipping desched");
             return;
         }
 
-        // 安全处理：getOldCPU可能为空（任务首次执行时没有旧CPU）
-        CPU *oldCpu = getOldCPU();
-        int cpu_index = oldCpu ? oldCpu->getIndex() : -1;
-        if (cpu_index < 0) {
-            // 尝试使用当前CPU
-            CPU *curCpu = getCPU();
-            cpu_index = curCpu ? curCpu->getIndex() : 0;
-        }
-
         DBGPRINT("CPU: ", getCPU());
-        deschedEvt.setCPU(cpu_index);
+        // The kernel may have reassigned the CPU before this event runs.
+        deschedEvt.setCPU(schedEvt.getCPU());
         endEvt.drop();
 
         (*actInstr)->deschedule();

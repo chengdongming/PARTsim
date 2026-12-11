@@ -143,7 +143,8 @@ namespace RTSim {
                                  std::vector<AbsRTTask *> selected,
                                  double reserved_energy,
                                  bool stopped_by_energy);
-        void suspendUnselectedRunningJobs();
+        void suspendUnselectedRunningJobs(
+            const std::vector<AbsRTTask *> &active_jobs);
         void commitTickEnergy(MetaSim::Tick tick,
                               double available_energy);
         bool isSelectedThisTick(AbsRTTask *task) const;
