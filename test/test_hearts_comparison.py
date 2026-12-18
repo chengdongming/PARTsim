@@ -19,6 +19,24 @@ from scripts.run_hearts_comparison import cells_for, run_baselines, summarize, S
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class GlobalHeartsTests(unittest.TestCase):
+    def test_global_uses_free_core_in_last_slot(self):
+        tasks = [Task(name, 1, 2, F(1)) for name in ("a", "b")]
+        work = Workload.create(tasks, 2, [2, 2, 0], 0, 2, release_cutoff=1)
+        self.assertEqual(hearts_plan(work, (0, 0))[0], [[1], [0], []])
+        self.assertEqual(hearts_plan(work, None)[0], [[], [0, 1], []])
+        result = run_method(work, "GLOBAL-HEARTS")
+        self.assertTrue(result["wholepass"])
+        self.assertIsNone(result["mapping"])
+
+    def test_global_respects_processor_limit_even_with_enough_energy(self):
+        tasks = [Task(name, 1, 1, F(1)) for name in ("a", "b", "c")]
+        work = Workload.create(tasks, 2, [3, 0], 0, 3, release_cutoff=1)
+        result = run_method(work, "GLOBAL-HEARTS")
+        self.assertFalse(result["wholepass"])
+        self.assertEqual(result["failure_reason"], "NO_WINDOW_PLAN")
+
+
 class LedgerTests(unittest.TestCase):
     def test_same_slot_expenditure_precedes_capacity_clipping(self):
         w = Workload.create([Task("a", 1, 1, F(3))], 1, [3, 9], 0, 1, release_cutoff=1)
@@ -265,6 +283,16 @@ class GeneratorTests(unittest.TestCase):
 
 
 class PairingTests(unittest.TestCase):
+    def test_baselines_record_the_demand_capacity_of_each_celebi_core(self):
+        work = Workload.create([Task("light", 1, 2, F(1)), Task("heavy", 1, 2, F(5))],
+                               2, [20, 0, 20, 0, 0], 0, 8, release_cutoff=3)
+        rows = run_baselines(work, F(1), "demand")
+        self.assertEqual(len(rows), 4)
+        for row in rows[2:]:
+            self.assertEqual(row["capacity_allocation"], "demand")
+            self.assertEqual(row["core_capacities_j"], ["4/3", "20/3"])
+            self.assertTrue(row["wholepass"])
+
     def test_hearts_and_celebi_share_the_balanced_partition(self):
         tasks = [Task("short", 1, 4, F(1)), Task("heavy", 3, 5, F(1)), Task("long", 1, 6, F(1))]
         work = Workload.create(tasks, 2, [4] * 8, 0, 8, release_cutoff=1)
@@ -272,22 +300,25 @@ class PairingTests(unittest.TestCase):
         for method in ("HEARTS", "CELEBI-OFFLINE", "CELEBI-ONLINE"):
             self.assertEqual(tuple(mappings[method]), (1, 0, 1))
 
-    def test_baselines_share_the_jobset_and_paired_denominator(self):
+    def test_shared_jobset_and_paired_denominator(self):
         work = Workload.create([Task("a", 1, 2, F(1)), Task("b", 1, 5, F(1))],
                                2, [4] * 10, 4, 8)
-        meta = dict(suite="baselines", **cells_for("smoke")[0].label(), taskset_hash="example",
+        meta = dict(**cells_for("smoke")[0].label(), taskset_hash="example",
                     horizon=10, release_cutoff=5, raw_trace_id="example", solar_scale="1",
                     capacity_j="8", initial_j="4")
-        rows = [dict(meta, **r) for r in run_baselines(work, F(1))]
-        self.assertEqual(tuple(row["method"] for row in rows), SUITES["baselines"][1])
-        self.assertEqual({row["jobs_total"] for row in rows}, {4})
-        self.assertEqual(len({row["jobset_hash"] for row in rows}), 1)
-        summary, paired = summarize([rows])
-        self.assertEqual(len(summary), 4)
-        self.assertEqual(len(paired), 6)
-        rows[-1]["jobset_hash"] = "wrong"
-        with self.assertRaisesRegex(ValueError, "paired method inputs differ"):
-            summarize([rows])
+        for suite, count, pairs in (("baselines", 4, 6), ("all-methods", 6, 15)):
+            with self.subTest(suite=suite):
+                results = run_baselines(work, F(1), "demand", suite=suite)
+                rows = [dict(meta, suite=suite, **r) for r in results]
+                self.assertEqual(tuple(row["method"] for row in rows), SUITES[suite][1])
+                self.assertEqual({row["jobs_total"] for row in rows}, {4})
+                self.assertEqual(len({row["jobset_hash"] for row in rows}), 1)
+                summary, paired = summarize([rows])
+                self.assertEqual(len(summary), count)
+                self.assertEqual(len(paired), pairs)
+                rows[-1]["jobset_hash"] = "wrong"
+                with self.assertRaisesRegex(ValueError, "paired method inputs differ"):
+                    summarize([rows])
 
     def test_baselines_keep_rows_when_no_static_partition_exists(self):
         work = Workload.create([Task("a", 1, 1, F(0)), Task("b", 1, 1, F(0))],
