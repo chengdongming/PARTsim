@@ -14,6 +14,7 @@ in particular Section 3.5 (low-utilization groups) and Algorithms 5–7
 
 | Suite | Core count | Task count | Methods | Question |
 |---|---:|---:|---|---|
+| `all-methods` | 4 | 10 | GLOBAL-AB, GLOBAL-AN, HEARTS, GLOBAL-HEARTS, CELEBI-OFFLINE, CELEBI-ONLINE | How do all six methods perform on paired inputs? |
 | `baselines` | 4 | 10 | GLOBAL-AB, HEARTS, CELEBI-OFFLINE, CELEBI-ONLINE | How do the four scheduling and energy-management configurations perform on the same external inputs? |
 | `hearts` | 4 | 10 | HEARTS, GLOBAL-AB, GLOBAL-AN | How does forecast-based window planning on fixed partitions compare with online global energy-aware RM? |
 | `partitioned` | 4 | 10 | PARTITIONED-AB, GLOBAL-AB | With identical ASAP-BLOCK energy rules, how does fixed CPU assignment compare with a shared CPU pool? |
@@ -23,6 +24,16 @@ tasks grouped on fixed cores. Multiple tasks can share a core. Results
 apply to implicit-deadline sequential tasks and the specified shared-energy
 model. In the `partitioned` suite, both AB methods use the same online energy
 rule with different CPU placement policies.
+
+GLOBAL-HEARTS shares the rolling window, RM order, PALAP/PASAP rollback
+and energy ledger with HEARTS. Any free processor can run a job at each
+slot, including after a migration. Existing reservations consume processor
+slots and energy. Each sequential task uses at most one core per slot.
+
+Run all six methods on the same task sets with
+`python scripts/run_hearts_comparison.py --suite all-methods --campaign smoke --output runs/all-smoke`.
+Both suites with Celebi use demand-based capacities by default.
+`no_capacity` counts failed minimum-capacity allocations in the denominator.
 
 ## Common contract
 
@@ -39,8 +50,10 @@ rule with different CPU placement policies.
   execution cost `p[s]`, require `p[s] <= b[s]+h[s]`; then
   `b[s+1] = min(capacity, b[s]+h[s]-p[s])`. Spill is the surplus above
   capacity after current-slot expenditure.
-- Both Celebi variants receive one quarter of the offered energy and
-  capacity per core. Each core either executes a job using its own
+- Both Celebi variants receive one quarter of the offered energy per core.
+  The default capacity rule reserves each core's peak one-slot energy and
+  divides the remainder by the cores' average energy demands. Each core
+  either executes a job using its own
   pre-slot battery or collects its energy share. In `baselines`, all
   four methods see identical total offered energy and total capacity.
   The measured differences include each method's placement, storage and
@@ -164,9 +177,11 @@ treated as completed.
 
 With `--suite baselines`, use `--celebi-threshold` to set the initial
 per-core threshold of Celebi-Online in joules. The default is the
-standalone replay value of 1. The selected value is recorded in
-`config.json`. The `both` selection runs the `hearts` and `partitioned`
-suites.
+standalone replay value of 1. Use `--celebi-capacity-allocation equal`
+to reproduce the equal-capacity configuration. The selected threshold and
+allocation rule are recorded in `config.json`, and the resulting capacity
+of each Celebi core is recorded in `core_capacities_j`. The `both`
+selection runs the `hearts` and `partitioned` suites.
 
 ## Read results
 

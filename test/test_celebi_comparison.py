@@ -128,6 +128,30 @@ class CelebiPaperExamples(unittest.TestCase):
 
 
 class PartitionedEnergyTests(unittest.TestCase):
+    def test_demand_allocation_reserves_cost_and_uses_each_cores_capacity(self):
+        tasks = [Task("light", 1, 2, 1), Task("heavy", 1, 2, 5)]
+        result = compare(tasks, 2, [20, 0, 20, 0], initial=2, capacity=8,
+                         capacity_allocation="demand", trace=True)
+        scale = result["energy_scale"]
+        self.assertEqual(result["task_to_core"], (0, 1))
+        self.assertEqual(result["capacity_allocation"], "demand")
+        self.assertIsNone(result["core_capacity"])
+        self.assertEqual(tuple(Fraction(cap, scale) for cap in result["core_capacities"]),
+                         (Fraction(4, 3), Fraction(20, 3)))
+        for method in result["methods"].values():
+            self.assertTrue(method["wholepass"])
+            for core, cap in zip(method["cores"], result["core_capacities"], strict=True):
+                self.assertEqual(core["initial_energy"], scale)
+                self.assertEqual([Fraction(slot["offered"], scale) for slot in core["slots"]], [10, 0, 10, 0])
+                self.assertTrue(all(0 <= slot["after"] <= cap for slot in core["slots"]))
+
+    def test_demand_allocation_reports_insufficient_total_capacity(self):
+        tasks = [Task("light", 1, 2, 1), Task("heavy", 1, 2, 5)]
+        result = compare(tasks, 2, [20, 0], capacity=5, capacity_allocation="demand")
+        self.assertEqual(result["status"], "NO_CAPACITY_ALLOCATION")
+        self.assertEqual(result["task_to_core"], (0, 1))
+        self.assertEqual(result["methods"], {})
+
     def test_release_cutoff_excludes_late_releases_and_keeps_full_trace(self):
         tasks = [Task("a", 1, 3, 1)]
         offered = [1] * 7

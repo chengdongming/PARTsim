@@ -1,6 +1,6 @@
 """Exact integer-energy reference replay for the HEARTS comparison.
 
-HEARTS plans sequential tasks on a fixed CPU partition, using one finite
+HEARTS plans sequential tasks on fixed cores or a global CPU pool, using one finite
 battery with zero static power. Execution is placed in [release, deadline).
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Sequence
 from experiments.celebi.replay import Task as CelebiTask
 from experiments.celebi.replay import partition_tasks as partition_celebi_tasks
 
-METHODS = ("HEARTS", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB")
+METHODS = ("HEARTS", "GLOBAL-HEARTS", "GLOBAL-AB", "GLOBAL-AN", "PARTITIONED-AB")
 
 
 @dataclass(frozen=True)
@@ -177,11 +177,13 @@ class WindowLedger:
         return True
 
 
-def _plan_window(work: Workload, mapping: tuple[int, ...], start: int, end: int,
+def _plan_window(work: Workload, mapping: tuple[int, ...] | None, start: int, end: int,
                  battery: int, reserved: Sequence[Sequence[int]],
                  new_jobs: Sequence[int], *, late: bool) -> list[list[int]] | None:
     slots = [list(slot) for slot in reserved]
-    occupied_cores = [{mapping[work.jobs[j].task] for j in slot} for slot in slots]
+    occupied_cores = None
+    if mapping is not None:
+        occupied_cores = [{mapping[work.jobs[j].task] for j in slot} for slot in slots]
     used = [sum(work.cost[work.jobs[j].task] for j in slot) for slot in slots]
     ledger = WindowLedger(work.harvest[start:end], used, battery, work.capacity)
     for j in new_jobs:
@@ -190,13 +192,18 @@ def _plan_window(work: Workload, mapping: tuple[int, ...], start: int, end: int,
             raise ValueError("job is outside its planning window")
         candidates = range(job.deadline - 1, job.release - 1, -1) if late else range(job.release, job.deadline)
         remaining = work.tasks[job.task].C
-        core = mapping[job.task]
+        core = mapping[job.task] if mapping is not None else None
         for s in candidates:
             offset = s - start
-            if core in occupied_cores[offset] or not ledger.place(offset, work.cost[job.task]):
+            if len(slots[offset]) >= work.processors:
+                continue
+            if occupied_cores is not None and core in occupied_cores[offset]:
+                continue
+            if not ledger.place(offset, work.cost[job.task]):
                 continue
             slots[offset].append(j)
-            occupied_cores[offset].add(core)
+            if occupied_cores is not None:
+                occupied_cores[offset].add(core)
             remaining -= 1
             if remaining == 0:
                 break
@@ -205,9 +212,11 @@ def _plan_window(work: Workload, mapping: tuple[int, ...], start: int, end: int,
     return slots
 
 
-def hearts_plan(work: Workload, mapping: tuple[int, ...]) -> tuple[list[list[int]] | None, dict]:
-    """Try PALAP then PASAP with the same fixed cores and window reservations."""
-    if len(mapping) != len(work.tasks) or any(not 0 <= core < work.processors for core in mapping):
+def hearts_plan(work: Workload, mapping: tuple[int, ...] | None) -> tuple[list[list[int]] | None, dict]:
+    """Try PALAP then PASAP on fixed cores or a shared pool when mapping is None."""
+    if mapping is not None and (
+        len(mapping) != len(work.tasks) or any(not 0 <= core < work.processors for core in mapping)
+    ):
         raise ValueError("invalid HEARTS task-to-core mapping")
     width = max(task.T for task in work.tasks)
     start, end = 0, min(width, work.horizon)
@@ -396,17 +405,17 @@ def run_method(work: Workload, method: str, *, details: bool = False) -> dict:
             mapping = partition_tasks(work.tasks, work.processors)
         stats["partition_ns"] = perf_counter_ns() - partition_started
         if mapping is None:
-            slots = None
             reason = "NO_CPU_PARTITION"
-        elif method == "HEARTS":
-            slots, planning_stats = hearts_plan(work, mapping)
-            stats.update(planning_stats)
-            if slots is None:
-                reason = "NO_WINDOW_PLAN"
-        else:
-            slots = online_plan(work, blocking=True, mapping=mapping)
+
+    if reason:
+        slots = None
+    elif method in ("HEARTS", "GLOBAL-HEARTS"):
+        slots, planning_stats = hearts_plan(work, mapping)
+        stats.update(planning_stats)
+        if slots is None:
+            reason = "NO_WINDOW_PLAN"
     else:
-        slots = online_plan(work, blocking=method == "GLOBAL-AB")
+        slots = online_plan(work, blocking=method != "GLOBAL-AN", mapping=mapping)
     schedule_ns = perf_counter_ns() - started
     if slots is None:
         result = dict(wholepass=False, failure_reason=reason, jobs_total=len(work.jobs),
@@ -415,7 +424,7 @@ def run_method(work: Workload, method: str, *, details: bool = False) -> dict:
                       consumed_j=None, spilled_j=None, final_battery_j=None)
     else:
         result = evaluate(work, slots, mapping, details=details)
-        if method == "HEARTS" and not result["wholepass"]:
+        if method in ("HEARTS", "GLOBAL-HEARTS") and not result["wholepass"]:
             raise ValueError("successful planning did not complete every job")
     return dict(method=method, schedule_ns=schedule_ns,
                 mapping=list(mapping) if mapping is not None else None, **stats, **result)
