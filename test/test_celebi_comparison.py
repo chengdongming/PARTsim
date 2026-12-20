@@ -128,6 +128,18 @@ class CelebiPaperExamples(unittest.TestCase):
 
 
 class PartitionedEnergyTests(unittest.TestCase):
+    def test_high_supply_allows_early_execution_only_if_already_full(self):
+        # The only reservation is at t=2. Both starting charges can pay for the job.
+        for initial, action in [(1, "HARVEST"), (2, "COMPUTE")]:
+            result = compare([Task("a", 1, 3, 1)], 1, [3, 0, 0], initial=initial,
+                             capacity=2, threshold=1, trace=True)
+            slots = result["methods"]["CELEBI-ONLINE"]["cores"][0]["slots"]
+            self.assertEqual(slots[0]["action"], action)
+            self.assertEqual(slots[0]["offered"], 3)
+            self.assertEqual(slots[0]["after"], 2 if initial == 1 else 1)
+            self.assertEqual(sum(slot["action"] == "COMPUTE" for slot in slots), 1)
+
+
     def test_demand_allocation_reserves_cost_and_uses_each_cores_capacity(self):
         tasks = [Task("light", 1, 2, 1), Task("heavy", 1, 2, 5)]
         result = compare(tasks, 2, [20, 0, 20, 0], initial=2, capacity=8,
@@ -140,10 +152,30 @@ class PartitionedEnergyTests(unittest.TestCase):
                          (Fraction(4, 3), Fraction(20, 3)))
         for method in result["methods"].values():
             self.assertTrue(method["wholepass"])
-            for core, cap in zip(method["cores"], result["core_capacities"], strict=True):
+            for core, cap, weight in zip(method["cores"], result["core_capacities"], (1, 5), strict=True):
                 self.assertEqual(core["initial_energy"], scale)
-                self.assertEqual([Fraction(slot["offered"], scale) for slot in core["slots"]], [10, 0, 10, 0])
+                expected = Fraction(20 * weight, 6)
+                self.assertEqual([Fraction(slot["offered"], scale) for slot in core["slots"]],
+                                 [expected, 0, expected, 0])
                 self.assertTrue(all(0 <= slot["after"] <= cap for slot in core["slots"]))
+
+    def test_supply_weights_include_utilization_and_preserve_each_slot(self):
+        tasks = [Task("a", 1, 2, 1), Task("b", 1, 4, 1)]
+        offered = [Fraction(1, 3), 0, 1, 5]
+        result = compare(tasks, 3, offered, trace=True)
+        self.assertEqual(result["core_supply_weights"], (2, 1, 0))
+        scale = result["energy_scale"]
+        for method in result["methods"].values():
+            for t, amount in enumerate(offered):
+                shares = [Fraction(c["slots"][t]["offered"], scale) for c in method["cores"]]
+                self.assertEqual(shares, [amount * Fraction(w, 3) for w in (2, 1, 0)])
+                self.assertEqual(sum(shares), amount)
+                self.assertTrue(all(c["slots"][t]["spill"] == 0 for c in method["cores"]))
+
+    def test_zero_total_demand_splits_supply_equally(self):
+        result = compare([Task("a", 1, 2, 0)], 2, [1, 1], capacity=2)
+        self.assertEqual(result["core_supply_weights"], (1, 1))
+        self.assertEqual(result["core_supply_weight_total"], 2)
 
     def test_demand_allocation_reports_insufficient_total_capacity(self):
         tasks = [Task("light", 1, 2, 1), Task("heavy", 1, 2, 5)]
@@ -168,7 +200,8 @@ class PartitionedEnergyTests(unittest.TestCase):
 
     def test_isolated_shares_and_parallel_compute(self):
         tasks = [Task(str(i), 1, 1, cost) for i, cost in enumerate((1, 1, 2, 2))]
-        result = compare(tasks, 4, [8], initial=4, capacity=8, trace=True)
+        result = compare(tasks, 4, [8], initial=4, capacity=8, trace=True,
+                         capacity_allocation="equal", supply_allocation="equal")
         self.assertEqual(result["task_to_core"], (0, 1, 2, 3))
         for method in result["methods"].values():
             slots = [core["slots"][0] for core in method["cores"]]
@@ -244,7 +277,7 @@ class PartitionedEnergyTests(unittest.TestCase):
             result = compare([Task("a", 1, 3, rng.randint(0, 3)),
                               Task("b", 3, 6, rng.randint(0, 3)),
                               Task("c", 2, 4, rng.randint(0, 3))],
-                             2, h, initial=initial, capacity=cap, trace=True)
+                             2, h, initial=initial, capacity=cap, trace=True, capacity_allocation="equal")
             for name, method in result["methods"].items():
                 totals = dict(captured=0, foregone=0)
                 for core in method["cores"]:
@@ -283,9 +316,13 @@ class PartitionedEnergyTests(unittest.TestCase):
                    "--input", str(source), "--output", str(target), "--trace"]
             subprocess.run(cmd, check=True, capture_output=True)
             data = json.loads(target.read_text())
+            self.assertEqual(data["core_supply_weights"], [1, 0])
             self.assertEqual(data["model"], "celebi-partitioned-exclusive-v1")
             self.assertEqual(set(data["methods"]), {"CELEBI-OFFLINE", "CELEBI-ONLINE"})
             self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+            target.unlink()
+            subprocess.run(cmd + ["--supply-allocation", "equal"], check=True, capture_output=True)
+            self.assertEqual(json.loads(target.read_text())["core_supply_weights"], [1, 1])
 
 
 if __name__ == "__main__":
