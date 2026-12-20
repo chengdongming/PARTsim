@@ -1,0 +1,66 @@
+--- native/librtsim/scheduler/gpfp_asap_block_scheduler.cpp	2026-12-17 22:11:18.821350645 +0800
++++ native/build/fast.cxx	2026-12-19 16:15:57.619220500 +0800
+@@ -1,3 +1,7 @@
++#include <algorithm>
++#include <cstdio>
++// Simulation experiment. One fixed task model per task, one simulation/process.
++namespace { thread_local std::size_t cmpAB=0, trialAB=0, hitAB=0, skipAB=0, callsAB=0; }
+ // gpfp_asap_block_scheduler.cpp - ASAP-Block (As Soon As Possible Block) Scheduler Implementation
+ // 算法特点：
+ // 1. 基于当前实际能量进行即时判断（无前瞻性预测）
+@@ -286,12 +290,32 @@
+             _kernel ? _kernel->getCurrentExecutingTasks().size() : 0;
+         double reserved_energy = 0.0;
+         bool stopped_by_energy = false;
+-        std::vector<AbsRTTask *> selected =
+-            selectASAPBlockPrefix(active_jobs,
+-                                  processor_count,
+-                                  available_energy,
+-                                  reserved_energy,
+-                                  stopped_by_energy);
++        cmpAB=0;
++        std::vector<AbsRTTask *> selected;
++        const auto k=std::min(processor_count,active_jobs.size());
++        if(k==0) ++skipAB;
++        else {
++            bool reuse=false;
++            if(k>=2 && _selection_frozen && _selection_tick+1==current_time &&
++               _dispatch_selection_order.size()==k &&
++               std::equal(_dispatch_selection_order.begin(),_dispatch_selection_order.end(),active_jobs.begin())){
++                ++trialAB;
++                ++cmpAB;
++                // Conservative fast path: adjacent tick, same entire candidate prefix,
++                // fixed positive costs. A failed check always falls back to the original.
++                if(available_energy+1e-9 >= _selected_energy){
++                    reuse=true; ++hitAB;
++                    selected=_dispatch_selection_order;
++                    reserved_energy=_selected_energy;
++                }
++            }
++            if(!reuse){
++                ++callsAB;
++                selected=selectASAPBlockPrefix(active_jobs,processor_count,available_energy,
++                                               reserved_energy,stopped_by_energy);
++            }
++        }
++        if(current_time==700) std::fprintf(stderr,"\nABSTATS %zu %zu %zu %zu\n",skipAB,trialAB,hitAB,callsAB);
+ 
+         if (_trace_logger &&
+             _trace_logger->observabilitySummariesEnabled() &&
+@@ -361,7 +385,7 @@
+                 makeASAPBlockTraceJobs(active_jobs, _task_models),
+                 makeASAPBlockTraceJobs(selected, _task_models),
+                 decision_reason,
+-                selected.size() + static_cast<std::size_t>(stopped_by_energy));
++                cmpAB);
+             std::vector<AbsRTTask *> continuing_tasks;
+             if (_kernel) {
+                 const std::set<AbsRTTask *> selected_set(
+@@ -535,6 +559,7 @@
+             }
+ 
+             const double unit_energy = model_it->second->getUnitEnergy();
++            ++cmpAB;
+             if (available_energy - reserved_energy <
+                 unit_energy - EPSILON) {
+                 stopped_by_energy = true;
