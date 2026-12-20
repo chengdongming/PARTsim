@@ -2,7 +2,7 @@ from pathlib import Path
 import os,random,hashlib,subprocess,sys,re,json,gzip,shutil
 from concurrent.futures import ProcessPoolExecutor
 from fractions import Fraction as F
-from experiments.hearts.replay import Workload,Task,run_method
+from reference import Workload, Task
 ROOT=Path(__file__).resolve().parent
 CUT=600
 H=701
@@ -72,7 +72,7 @@ harvesting:
 def paired(q):
  w,costs,seed,U=design(q)
  root=Path('random3')/name(q)
- for mode in ['rtsim','aff']:
+ for mode in ['rtsim','aff','rebind']:
   d=root/mode
   if (d/'trace.json.gz').exists():continue
   run(d,w,costs,Path('build/rtsim')/mode)

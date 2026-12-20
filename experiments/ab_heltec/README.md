@@ -11,9 +11,9 @@
 |表 4|E2/HV3E2Time/HV3E2Time.ino|独立计时，跨核取原始 D 组的 finish 字段|
 |表 5 阶段 1 至 22|E2/HV3E2P22B/HV3E2P22B.ino|对应 987.csv|
 |表 5 阶段 23 至 40|E2/HV3E2Fix/HV3E2Fix.ino|对应 789.csv|
-|表 6、表 8|E3/campaign.py、rebind.py、check3.py|原版、优先返回原核、同一时隙重新分配|
+|表 6、表 8|E3/campaign.py、E3/check3.py|原版、优先返回原核、同一时隙重新分配|
 |表 7 和迁移减少量|E2/recalc.py、本目录的 reproduce.py|实验二测量差值乘双核六任务配置的平均事件次数|
-|表 9|E3/run.py、run_bound.py、run_cpu.py、summary.py|原版、逐项检查、跳过末项及主机计时|
+|表 9|E3/decisions.py、E3/summary.py|原版、逐项检查、跳过末项及主机计时|
 |图 1|Analysis/figure1.py|调度示意图，独立于仿真统计|
 |表 A1、表 A2|本目录的 reproduce.py|取数据包内的外部参考值，用实验一的实测电流换算功率|
 
@@ -26,7 +26,7 @@ python -m pip install -r requirements.txt
 python reproduce.py "/path/to/AB_三个实验原始数据与复算.zip" output
 ```
 
-程序在临时目录中从原始电流、串口记录和归档仿真逐输入记录复算正文表格。使用原数据时，它逐行核对报告数值。外部文献数据取自 Tables，附录仅重算实测列与功率差。此步骤不烧录开发板，也不重新计时。E1 下同名 reproduce.py 仅计算表 2、表 3，由上级目录的程序自动调用。
+复算入口 `reproduce.py` 调用 `E1/analyze.py`、`E2/recalc.py` 和 `E3/summary.py`，逐行核对表 1 至表 9。表 A1、A2 的外部参考值来自数据包，程序复算实测列和功率差。
 
 ## 开发板程序
 
@@ -38,7 +38,7 @@ HV3E2Time 通过串口 T 启动，复位前保存 RAM 日志。其余四个工�
 
 ## PARTsim 仿真
 
-基线提交为 304f94a9f3ad080f260754ed038322696d195ecf。两份 replay.py 随实验保存。构建脚本自动运行 E3/prepare_native.py，将 227 个依赖文件复制到 E3/native。脚本按 SHA256SUMS 校验仓库中的源码，版本不匹配时用 Git 读取基线提交。若浅克隆缺少该提交，请运行 `git fetch origin 304f94a9f3ad080f260754ed038322696d195ecf` 后重试。构建和打补丁只在实验目录内进行。其他调度器源码中有链接依赖，实验入口只运行指定的 AB 模式。两类优化分别作用于原版，未叠加。
+基线提交为 304f94a9f3ad080f260754ed038322696d195ecf。E3/reference.py 保留该版本的任务模型、GLOBAL-AB 在线调度与独立校验函数。构建脚本自动运行 E3/prepare_native.py，将 227 个依赖文件复制到 E3/native。脚本按 SHA256SUMS 校验仓库中的源码，版本不匹配时用 Git 读取基线提交。若浅克隆缺少该提交，请运行 `git fetch origin 304f94a9f3ad080f260754ed038322696d195ecf` 后重试。构建和打补丁只在实验目录内进行。其他调度器源码中有链接依赖，实验入口只运行指定的 AB 模式。两类优化分别作用于原版，未叠加。
 
 在 Linux 或 WSL 的新副本中运行，路径避免空格。需要 GNU Make、g++、patch、Python 3 开发头及匹配的 python3-config --embed，Python 依赖见本目录的 requirements.txt。以下命令从 `experiments/ab_heltec` 执行。
 
@@ -47,12 +47,14 @@ bash E3/run_all.sh
 python reproduce.py "/path/to/AB_三个实验原始数据与复算.zip" new_output --simulation E3
 ```
 
-第一条命令编译程序并重跑仿真。第二条命令使用本次新生成的结果，开发板输入仍取自数据包。新模拟的主机计时依赖当前计算机。仅需编译时执行 bash E3/build_all.sh。需要从归档逐条复核迁移时，可在已解压的数据包 E3/raw 下用 Python 运行本代码包 E3/check3.py 的绝对路径。它在代码包 E3/results 写入 triple.csv，请单独用一份代码副本。
+第一条命令编译并运行仿真，第二条命令将新的仿真结果与归档的开发板数据合并复算。主机计时随计算机和运行环境变化。
 
-- 迁移程序生成 E3/native/random3 轨迹和 E3/results/triple.csv。affinity.patch 与 rebind.patch 分别由 build_aff.sh 和 build_rebind.sh 加载。每个任务集用三档供能，共 864 个输入。priority 是按就绪排名归因后的抢占数。
-- 决策程序生成 E3/result 下的 cases.csv、limit.csv、host.csv 和 summary.csv。build.sh 与 build_bound.sh 分别通过 make_variant.py 和 make_bound.py 生成两个变体。fast.patch 和 limit.patch 供查看对应差异，不应重复应用。build_cpu.sh 借助 bench.py 生成主机计时代码。
-- 表 7 按每毫秒调用一次估计共 701 次 AB 决策。表 9 中的主机运行时间来自实际计时。两种时间数据用途不同。
+- 仅编译时执行 `bash E3/run_all.sh --build-only`。GNU Make 分别应用四个补丁，生成原版、两种迁移策略、两种决策策略和主机计时程序。
+- `E3/campaign.py` 为 288 个任务集各生成三档供能，共 864 组输入。三种迁移方案的轨迹写入 `E3/native/random3`。`E3/check3.py` 核对调度轨迹并将逐组结果写入 `E3/results/triple.csv`。其中 priority 记录按就绪排名判定的抢占次数。
+- `E3/decisions.py` 比较两种决策策略并测量主机耗时。`E3/summary.py` 汇总 `E3/result` 中的 cases.csv、limit.csv 和 host.csv，生成 summary.csv。表 7 按 701 次决策估算开发板开销，表 9 使用主机计时结果。
 
-## 整理范围
+## 单独校验与绘图
 
-五份固件及配套头文件逐字节保留。原实验脚本保留采集、计时、窗口校验及仿真逻辑。E2/recalc.py 的结果折算仅保留最终四个统计项，E3/analyze.py 仅保留输入和分组汇总。图 1 脚本已去掉旧 Word 文件的替换步骤，生成 PNG 和 PDF 需要 matplotlib、fonttools 以及 Linux 下的 Noto Serif CJK 字体。本目录的 reproduce.py 与 E3/build_all.sh、E3/run_all.sh 为此次整理新增的复算和运行入口。若需校验全部源码，在本目录先运行 `python E3/prepare_native.py`，再运行 `sha256sum -c SHA256SUMS`。
+在本目录执行 `python E3/prepare_native.py`，再运行 `sha256sum -c SHA256SUMS` 可校验全部源码。在解压后的数据包 E3/raw 目录中执行 `python /path/to/experiments/ab_heltec/E3/check3.py` 可复核归档轨迹。该操作会写入代码目录中的 E3/results，请与新仿真分开保存。
+
+运行 `python Analysis/figure1.py` 可生成图 1 的 PNG 和 PDF 文件。绘图另需 matplotlib、fonttools 及 Linux 下的 Noto Serif CJK 字体。

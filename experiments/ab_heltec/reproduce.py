@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for i in range(1,10):
         n=f'表{i:02}.csv'
         copy('Tables/'+n,work/n)
-    for f in ('E1/reproduce.py','E2/recalc.py','E2/timecheck.py','E3/summary.py'):
+    for f in ('E1/analyze.py','E2/recalc.py','E3/summary.py'):
         shutil.copyfile(ROOT/f,work/Path(f).name)
     f='Experiment_1A_3V3_R01-R05'
     copy('E1/1A/raw/'+f+'.csv',work/(f+'.csv'))
@@ -53,8 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
         dest.parent.mkdir(exist_ok=True,parents=True)
         if args.simulation:shutil.copyfile(args.simulation/n,dest)
         else:copy('E3/'+('' if 'triple' in n else 'ABcheck/')+n,dest)
-    run(ROOT/'E1/analyze.py',work/(f+'.csv'),'3.3')
-    for name in ('reproduce','timecheck','recalc','summary'):run(work/(name+'.py'))
+    for name in ('analyze','recalc','summary'):run(work/(name+'.py'))
     A=read(work/(f+'_summary.csv'))
     names=['双核空闲','仅 CPU0 持续计算','仅 CPU1 持续计算','双核持续计算','浅睡眠','深睡眠']
     emit(1,[[names[i],format(float(r['mean_mA'])*(1000 if i==5 else 1),'.3f')+(' μA' if i==5 else ' mA'),format(float(r['mean_J_60s'])*(1000 if i==5 else 1),'.3f')+(' mJ' if i==5 else ' J')] for i,r in enumerate(A)])
