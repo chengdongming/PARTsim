@@ -19,6 +19,8 @@ def main() -> None:
     parser.add_argument("--trace", action="store_true", help="include each core's slot decisions")
     parser.add_argument("--capacity-allocation", choices=CAPACITY_ALLOCATIONS, default="demand",
                         help="partition a finite total battery by demand or equally")
+    parser.add_argument("--supply-allocation", choices=("demand", "equal"), default="demand",
+                        help="split each slot's offered energy by average demand or equally")
     args = parser.parse_args()
     try:
         data = json.loads(args.input.read_text(encoding="utf-8"), parse_float=Fraction)
@@ -43,7 +45,8 @@ def main() -> None:
                          initial=amount(data.get("initial_energy", 0)),
                          capacity=None if capacity is None else amount(capacity),
                          threshold=amount(data.get("threshold", 1)), trace=args.trace,
-                         release_cutoff=data.get("release_cutoff"), capacity_allocation=args.capacity_allocation)
+                         release_cutoff=data.get("release_cutoff"), capacity_allocation=args.capacity_allocation,
+                         supply_allocation=args.supply_allocation)
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("x", encoding="utf-8") as out:
             json.dump(result, out, indent=2)
