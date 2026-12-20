@@ -7,9 +7,13 @@ sequential, periodic, synchronous, and use implicit deadlines (`D = T`).
 Each core schedules at most one released job per slot. Jobs can be preempted
 on slot boundaries and can never migrate.
 
-On a platform with `m` cores, each core receives `1/m` of the total initial
-energy and offered energy in every slot. With finite storage, the command
-line replay defaults to demand-based capacities. First reserve enough
+Initial energy is split equally. Both schedulers split every slot's offered
+energy in proportion to the average consumption of tasks on each core.
+These fixed weights are computed after partitioning, before the replay.
+A core with no demand gets zero when any core has positive demand.
+If total demand is zero, every core gets an equal share.
+With finite storage, both entry points default to demand-based capacities.
+First reserve enough
 capacity on each core for its most expensive execution slot and its
 initial charge, taking the larger of these requirements. Allocate the
 rest in proportion to each core's total average demand
@@ -29,8 +33,10 @@ paper's sufficiently large storage assumption.
 python scripts/run_celebi_comparison.py --input workload.json --output results/celebi.json --trace
 ```
 
-Select `--capacity-allocation equal` to reproduce the equal-capacity
-configuration.
+Use `--supply-allocation equal` to split each slot's supply equally.
+Use `--capacity-allocation equal` as well for the equal-capacity baseline.
+The Python keywords are `supply_allocation` and `capacity_allocation`.
+The per-core offered fraction is `core_supply_weights[i] / core_supply_weight_total`.
 
 Example workload with four cores and two periodic tasks:
 
@@ -93,8 +99,10 @@ rule is smaller than the sum of the per-core minimums.
   affordable. If it cannot be paid, the
   job's reservations are released and the core checks affordable
   unscheduled jobs in EDF order against free time up to their deadlines.
-  On an unreserved slot at or below the supply threshold, an affordable
-  reserved job can start ahead of its next reserved slot. The earliest
+  On an unreserved slot, the core can run an affordable ready job early
+  when supply is at or below the threshold. Our extension also allows
+  early execution above the threshold if the battery is already full
+  at the start of the slot. Execution still forfeits that slot's supply. The earliest
   such reservation is used and consumed. If no early reservation fits, the
   core harvests, or does NOP when the share is zero. Remaining work drops at
   its deadline. The online decision receives only the current supply and
