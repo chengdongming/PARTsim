@@ -78,6 +78,25 @@ def partition_tasks(tasks: Sequence[Task], processors: int) -> tuple[int, ...] |
     return tuple(mapping) if assign(0) else None
 
 
+def demand_supply_shares(tasks: Sequence[Task], mapping: Sequence[int],
+                         processors: int) -> tuple[Fraction, ...]:
+    """Fixed shares based on average consumption, independent of future supply."""
+    if type(processors) is not int or processors < 1:
+        raise ValueError("positive processor count required")
+    demand = [Fraction(0)] * processors
+    for task, core in zip(tasks, mapping, strict=True):
+        if type(core) is not int or not 0 <= core < processors:
+            raise ValueError("task is assigned to an invalid core")
+        cost = _task_energy(task.energy_per_slot)
+        if cost < 0 or not 0 < task.C <= task.T:
+            raise ValueError("expected periodic tasks with 0 < C <= T and nonnegative energy")
+        demand[core] += cost * Fraction(task.C, task.T)
+    total = sum(demand)
+    if not total:
+        return (Fraction(1, processors),) * processors
+    return tuple(value / total for value in demand)
+
+
 def demand_core_capacities(tasks: Sequence[Task], mapping: Sequence[int], processors: int,
                            capacity: int | Fraction, *, initial: int | Fraction = 0) -> tuple[Fraction, ...] | None:
     """Reserve each core's peak one-slot debit, then split remaining capacity by demand.
@@ -88,24 +107,15 @@ def demand_core_capacities(tasks: Sequence[Task], mapping: Sequence[int], proces
     capacity, initial = _task_energy(capacity), _task_energy(initial)
     if type(processors) is not int or processors < 1 or not 0 <= initial <= capacity:
         raise ValueError("positive processor count and 0 <= initial <= capacity required")
+    shares = demand_supply_shares(tasks, mapping, processors)
     minimums = [initial / processors] * processors
-    demand = [Fraction(0)] * processors
     for task, core in zip(tasks, mapping, strict=True):
-        if type(core) is not int or not 0 <= core < processors:
-            raise ValueError("task is assigned to an invalid core")
-        cost = _task_energy(task.energy_per_slot)
-        if cost < 0 or not 0 < task.C <= task.T:
-            raise ValueError("expected periodic tasks with 0 < C <= T and nonnegative energy")
-        minimums[core] = max(minimums[core], cost)
-        demand[core] += cost * Fraction(task.C, task.T)
+        minimums[core] = max(minimums[core], _task_energy(task.energy_per_slot))
     remaining = capacity - sum(minimums)
     if remaining < 0:
         return None
-    total_demand = sum(demand)
-    if not total_demand:
-        return (capacity / processors,) * processors
-    return tuple(minimum + remaining * weight / total_demand
-                 for minimum, weight in zip(minimums, demand, strict=True))
+    return tuple(minimum + remaining * share
+                 for minimum, share in zip(minimums, shares, strict=True))
 
 
 # An interval accepts x >= required and maps x to min(x + delta, ceiling).
@@ -260,9 +270,11 @@ class _ThresholdPeriod:
 class OnlineCore:
     """A single-core online policy that receives only the current slot's supply."""
 
-    def __init__(self, jobs: Sequence[Job], horizon: int, threshold: int, hyperperiod: int):
+    def __init__(self, jobs: Sequence[Job], horizon: int, threshold: int, hyperperiod: int,
+                 capacity: int | None = None):
         self.jobs = jobs
         self.threshold = threshold
+        self.capacity = capacity
         self.hyperperiod = hyperperiod
         self.plan, self.reserved = _alap_plan(jobs, horizon)
         self.remaining = [job.C for job in jobs]
@@ -306,7 +318,8 @@ class OnlineCore:
             self.reserved[planned].clear()
             return self._unscheduled(t, battery)
 
-        if supply > self.threshold:
+        # Charging cannot add energy when the core starts the slot full.
+        if supply > self.threshold and battery != self.capacity:
             return None
         candidates = [j for j in self.active if self.reserved[j] and self.jobs[j].cost <= battery]
         if not candidates:
@@ -333,7 +346,7 @@ class OnlineCore:
 
 def run_core(jobs: Sequence[Job], supply: Sequence[int], initial: int, capacity: int,
              *, online: bool, threshold: int, hyperperiod: int, trace: bool = False) -> dict:
-    policy = OnlineCore(jobs, len(supply), threshold, hyperperiod) if online else None
+    policy = OnlineCore(jobs, len(supply), threshold, hyperperiod, capacity) if online else None
     plan = None if online else offline_plan(jobs, supply, initial, capacity)
     battery, captured, spill, foregone, spent = initial, 0, 0, 0, 0
     count = [0] * len(jobs)
@@ -383,10 +396,13 @@ def run_core(jobs: Sequence[Job], supply: Sequence[int], initial: int, capacity:
 def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Fraction],
             *, initial: int | Fraction = 0, capacity: int | Fraction | None = None,
             threshold: int | Fraction = 1, trace: bool = False,
-            release_cutoff: int | None = None, capacity_allocation: str = "equal") -> dict:
+            release_cutoff: int | None = None, capacity_allocation: str = "demand",
+            supply_allocation: str = "demand") -> dict:
     """Run both variants on one fixed partition with an optional release cutoff."""
     if capacity_allocation not in CAPACITY_ALLOCATIONS:
         raise ValueError(f"unknown capacity allocation {capacity_allocation!r}")
+    if supply_allocation not in ("equal", "demand"):
+        raise ValueError(f"unknown supply allocation {supply_allocation!r}")
     mapping = partition_tasks(tasks, processors)
     offered = tuple(map(_task_energy, harvest))
     initial, threshold = _task_energy(initial), _task_energy(threshold)
@@ -401,31 +417,41 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
         or any(((release_cutoff - 1) // t.T + 1) * t.T > horizon for t in tasks)
     ):
         raise ValueError("release cutoff must leave every released job's deadline within the horizon")
-    allocation = capacity_allocation if capacity is not None else "equal"
+    allocation = capacity_allocation if capacity is not None else supply_allocation
     result = dict(model="celebi-partitioned-exclusive-v1", processors=processors, horizon=horizon,
-                  tasks=[task.name for task in tasks], task_to_core=mapping, capacity_allocation=allocation)
+                  tasks=[task.name for task in tasks], task_to_core=mapping, capacity_allocation=allocation,
+                  supply_allocation=supply_allocation)
     if release_cutoff is not None:
         result["release_cutoff"] = release_cutoff
     if mapping is None:
         return dict(result, status="NO_CPU_PARTITION", methods={})
 
-    capacities = (battery_limit / processors,) * processors
-    if allocation == "demand":
+    shares = (demand_supply_shares(tasks, mapping, processors) if supply_allocation == "demand"
+              else (Fraction(1, processors),) * processors)
+    start = initial / processors
+    if capacity is None:
+        # A nonbinding upper bound for each private battery.
+        total_supply = sum(offered)
+        capacities = tuple(start + total_supply * share for share in shares)
+    elif allocation == "demand":
         capacities = demand_core_capacities(tasks, mapping, processors, battery_limit, initial=initial)
         if capacities is None:
             return dict(result, status="NO_CAPACITY_ALLOCATION", methods={})
+    else:
+        capacities = (battery_limit / processors,) * processors
 
-    # Initial charge and offered supply have equal private shares.
-    # A computing core forgoes its current offer.
-    supply = tuple(h / processors for h in offered)
-    start = initial / processors
     costs = tuple(_task_energy(task.energy_per_slot) for task in tasks)
-    scale = lcm(*(x.denominator for x in (*supply, *costs, *capacities, start, threshold)))
+    share_scale = lcm(*(share.denominator for share in shares))
+    supply_units = tuple(h / share_scale for h in offered)
+    scale = lcm(*(h.denominator for h in supply_units),
+                *(x.denominator for x in (*costs, *capacities, start, threshold)))
 
     def units(x: Fraction) -> int:
         return x.numerator * (scale // x.denominator)
 
-    slot_supply = tuple(map(units, supply))
+    base_supply = tuple(map(units, supply_units))
+    weights = tuple(int(share * share_scale) for share in shares)
+    core_supplies = [tuple(h * weight for h in base_supply) for weight in weights]
     core_capacities = tuple(map(units, capacities))
     by_core = [[] for _ in range(processors)]
     periods = [[] for _ in range(processors)]
@@ -438,7 +464,7 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
 
     methods = {}
     for name, online in (("CELEBI-OFFLINE", False), ("CELEBI-ONLINE", True)):
-        cores = [run_core(jobs, slot_supply, units(start), core_capacities[core], online=online,
+        cores = [run_core(jobs, core_supplies[core], units(start), core_capacities[core], online=online,
                           threshold=units(threshold), hyperperiod=lcm(*periods[core]),
                           trace=trace) for core, jobs in enumerate(by_core)]
         total = sum(core["jobs_total"] for core in cores)
@@ -450,5 +476,6 @@ def compare(tasks: Sequence[Task], processors: int, harvest: Sequence[int | Frac
                              wholepass=missed == 0, first_deadline_miss=first, cores=cores)
     return dict(result, status="EVALUATED", energy_scale=scale, core_initial_energy=units(start),
                 core_capacity=core_capacities[0] if len(set(core_capacities)) == 1 else None,
+                core_supply_weights=weights, core_supply_weight_total=share_scale,
                 core_capacities=core_capacities, core_initial_threshold=units(threshold),
                 capacity_limited=capacity is not None, methods=methods)
