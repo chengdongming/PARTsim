@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+/E3/native/*
+!/E3/native/GNUmakefile
+/E3/result/
+/E3/results/
+/output/
+/new_output/

@@ -1,0 +1,104 @@
+--- a/librtsim/mrtkernel.cpp
++++ b/librtsim/mrtkernel.cpp
+@@ -34,7 +34,18 @@
+ #include <rtsim/scheduler/gpfp_alap_nonblock_scheduler.hpp>
+ #include <rtsim/scheduler/gpfp_alap_sync_scheduler.hpp>
+ 
++#include <algorithm>
++#include <map>
+ namespace RTSim {
++    namespace {
++        // Simulation-only state. Arrival separates successive jobs of a task.
++        struct Placement {
++            std::map<AbsRTTask*,std::pair<MetaSim::Tick,CPU*>> last;
++            std::map<CPU*,AbsRTTask*> target;
++        };
++        thread_local std::map<MRTKernel*,Placement> placement;
++    }
++
+     // =========================================================================
+     // class BeginDispatchMultiEvt
+     // =========================================================================
+@@ -476,6 +487,35 @@
+         // - 如果没有空闲CPU，直接返回，不进行驱逐
+         // - 抢占由调度器的checkAndPreempt()统一处理
+ 
++        // Do not change the frozen prefix, or displace a continuing job.
++        if (dynamic_cast<ASAPBlockScheduler*>(_sched)) {
++            auto &state = placement[this];
++            std::vector<CPU*> free;
++            std::vector<AbsRTTask*> waiting;
++            for (const auto &entry : _m_currExe)
++                if (!entry.second && !isCPUDispatching(entry.first))
++                    free.push_back(entry.first);
++            for (size_t i=0; i<ncpu; ++i) {
++                auto *job = _sched->getTaskN(i);
++                if (!job) break;
++                if (!getProcessor(job) && !_m_dispatched[job]) waiting.push_back(job);
++            }
++            if (free.size() >= waiting.size()) {
++                std::vector<CPU*> host(waiting.size(),nullptr);
++                for (size_t i=0;i<waiting.size();++i) {
++                    auto it=state.last.find(waiting[i]);
++                    if (it==state.last.end() || it->second.first!=waiting[i]->getArrival()) continue;
++                    auto pos=std::find(free.begin(),free.end(),it->second.second);
++                    if (pos!=free.end()) { host[i]=*pos; free.erase(pos); }
++                }
++                for (size_t i=0;i<waiting.size();++i) {
++                    if (!host[i]) { host[i]=free.front(); free.erase(free.begin()); }
++                    state.target[host[i]]=waiting[i];
++                    dispatch(host[i]);
++                }
++                return;
++            }
++        }
+         int free_cpus_used = 0;
+         for (auto f = getNextFreeProc(_m_currExe.begin(), _m_currExe.end());
+              num_newtasks > 0 && free_cpus_used < static_cast<int>(ncpu);
+@@ -533,6 +573,21 @@
+                 i++;
+         }
+ 
++        if (dynamic_cast<ASAPBlockScheduler*>(_sched)) {
++            auto &target=placement[this].target;
++            auto it=target.find(p);
++            if (it!=target.end()) {
++                auto *wanted=it->second;
++                target.erase(it);
++                if (!getProcessor(wanted) && !_m_dispatched[wanted]) {
++                    for (size_t k=0;k<_m_currExe.size();++k) {
++                        auto *current=_sched->getTaskN(k);
++                        if (!current) break;
++                        if (current==wanted) { st=wanted; break; }
++                    }
++                }
++            }
++        }
+         if (st == nullptr) {
+             DBGPRINT("Nothing to schedule, finishing");
+             // ⭐ V30修复：没有任务可调度时，不设置事件，直接返回
+@@ -773,6 +828,8 @@
+                 // 任务在就绪或执行状态，可以调度
+                 std::cout << "[DEBUG] 调用schedule(): " << task->getName() << std::endl;
+                 st->schedule();
++                if (asap_block_sched)
++                    placement[this].last[st]=std::make_pair(st->getArrival(),p);
+                 DBGPRINT("Task scheduled: ", taskname(st));
+ 
+                 // ⭐ V28.15新增：为ASAP调度器启动运行时能量检查
+@@ -844,6 +901,7 @@
+     // }
+ 
+     void MRTKernel::newRun() {
++        placement.erase(this);
+         for (auto i = _m_currExe.begin(); i != _m_currExe.end(); i++) {
+             if (i->second != nullptr)
+                 _sched->extract(i->second);
+@@ -860,6 +918,7 @@
+     }
+ 
+     void MRTKernel::endRun() {
++        placement.erase(this);
+         for (auto i = _m_currExe.begin(); i != _m_currExe.end(); i++) {
+             if (i->second != nullptr)
+                 _sched->extract(i->second);
