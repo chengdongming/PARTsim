@@ -6,6 +6,7 @@ All energy inputs are exact scaled integers. The release floor is the stored
 energy *before* the current slot's harvest, at EVERY release.
 """
 from bisect import bisect_left
+from functools import cache
 import hashlib
 import json
 from pathlib import Path
@@ -93,6 +94,30 @@ class SameSlotEngine(frozen.StructuralEngine):
                     hp_workload=hp)
 
 
+# The five experiments share the same analytic solver and proof replay.
+# Keep the historical engine and reproduction inputs unchanged.
+ABLATIONS = ("full", "no_first_cuts", "no_first_work", "no_shared_budget", "completion_only")
+
+
+def _engine(tasks, m, beta, e0, profile, bound):
+    if bound in ("analytic", "flow"):
+        return SameSlotEngine(tasks, m, beta, e0, profile, bound=bound)
+    require(bound in ABLATIONS, "unknown ablation")
+    return _ablation_engine_type()(tasks, m, beta, e0, profile, mode=bound, bound="analytic")
+
+
+@cache
+def _ablation_engine_type():
+    from experiments.asapblock_unlimited.runtime.tools.unified_kernel import UnifiedEngine
+
+    # UnifiedEngine overrides accounting and switches only. Its super()
+    # reaches SameSlotEngine before StructuralEngine for all supply tests.
+    class AblationEngine(UnifiedEngine, SameSlotEngine):
+        pass
+
+    return AblationEngine
+
+
 def fingerprint(tasks, m, beta, e0, bound):
     model = dict(model=MODEL, version=VERSION, bound=bound, processors=m,
                  tasks=[[t.name, t.wcet, t.deadline, t.period, int(t.power)]
@@ -110,7 +135,7 @@ def verify_certificate(tasks, m, beta, e0, certificate):
             "input fingerprint mismatch")
     profile = tuple(tuple(p) for p in c["profile"])
     require(len(profile) == len(tasks) == len(c["details"]), "profile length")
-    engine = SameSlotEngine(tasks, m, beta, e0, profile, bound=bound)
+    engine = _engine(tasks, m, beta, e0, profile, bound)
     try:
         for k, (t, (f, r), detail) in enumerate(zip(tasks, profile, c["details"])):
             require(type(f) is int and type(r) is int and
@@ -118,6 +143,10 @@ def verify_certificate(tasks, m, beta, e0, certificate):
             full = engine.window(k, t.wcet, r)
             require(full is not None and detail["full"] == full, "full predicate failed")
             first = detail["first"]
+            require(isinstance(first, dict), "missing first proof")
+            if bound == "completion_only" or t.wcet == 1:
+                require(f == r and first["kind"] == "FULL_COMPLETION_IMPLIES_FIRST",
+                        "unexpected independent first-unit proof")
             if first["kind"] == "FULL_COMPLETION_IMPLIES_FIRST":
                 require(f == r and first == {"kind": "FULL_COMPLETION_IMPLIES_FIRST",
                                              "R": r}, "invalid first implication")
@@ -131,12 +160,12 @@ def verify_certificate(tasks, m, beta, e0, certificate):
 
 def least_certificate(tasks, m, beta, e0=0, *, bound="analytic"):
     tasks, beta = frozen.model.normalize(tasks, m, beta, e0)
-    profile = tuple((1, t.wcet) for t in tasks)
+    profile = tuple((t.wcet if bound == "completion_only" else 1, t.wcet) for t in tasks)
     limit = 1+sum(t.deadline-t.wcet + (t.deadline-1 if t.wcet > 1 else 0)
                   for t in tasks)
     history = []
     for _ in range(limit):
-        engine = SameSlotEngine(tasks, m, beta, e0, profile, bound=bound)
+        engine = _engine(tasks, m, beta, e0, profile, bound)
         details, next_profile = [], []
         try:
             for k, task in enumerate(tasks):
@@ -146,7 +175,7 @@ def least_certificate(tasks, m, beta, e0=0, *, bound="analytic"):
                                 status="NO_CERTIFICATE", certificate=None,
                                 first_unproven_task=task.name, history=history)
                 first = (engine.candidate(k, 1, 1, full["R"]-1)
-                         if task.wcet > 1 else None)
+                         if task.wcet > 1 and bound != "completion_only" else None)
                 if first is None:
                     first = dict(kind="FULL_COMPLETION_IMPLIES_FIRST", R=full["R"])
                 details.append(dict(first=first, full=full))

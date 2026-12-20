@@ -25,6 +25,8 @@ import subprocess
 import sys
 import time
 
+from experiments.same_slot.ab_rta import ABLATIONS
+
 ROOT = Path(__file__).resolve().parents[2]
 FROZEN = ROOT / "experiments/asapblock_unlimited"
 ENTRY = ROOT / "scripts/run_same_slot_rta_campaign.py"
@@ -34,8 +36,10 @@ AB_METHODS = ("RTA-AB-OPT", "RTA-AB-ANA", "RTA-AB-SEQ")
 AN_METHODS = ("RTA-AN-OPT", "RTA-AN-ANA", "RTA-AN-MR")
 FORMAL_METHODS = AB_METHODS + AN_METHODS
 AB_ALIASES = dict(zip(AB_METHODS, ("flow", "analytic", "translated_seq")))
+AB_ALIASES.update({mode: mode for mode in ABLATIONS})
 LEGACY_METHODS = ("flow", "analytic", "translated_seq")
 METHODS = {
+    "ablation": ("latest", ABLATIONS),
     "coverage": ("main", ("analytic", "translated_seq")),
     "sensitivity": ("latest", ("analytic", "translated_seq")),
     "flow": ("flow", ("analytic", "flow")),
@@ -60,7 +64,7 @@ WORKER_STATUSES = {"CERTIFIED", "NO_CERTIFICATE", "RESOURCE_LIMIT"}
 def scheduler_family(method):
     if method in AN_METHODS:
         return "AN"
-    if method in AB_METHODS or method in LEGACY_METHODS:
+    if method in AB_ALIASES or method in LEGACY_METHODS:
         return "AB"
     raise ValueError("unknown RTA method")
 
@@ -177,6 +181,9 @@ def build_plan(source_dir, suite, limit=None, timeout=30, workers=1):
                     python_version=platform.python_version(),
                     platform=platform.platform(), source_code_sha256=source_identity(),
                     input_sha256=digest(cases), case_ids=[c["case_id"] for c in cases])
+    if suite == "ablation":
+        manifest.update(schema="AB_SAME_SLOT_ABLATION_V1", reference="full",
+                        window_search="FULL_INTEGER_WINDOWS")
     if any(m in AN_METHODS for m in methods):
         manifest.update(an_gap="base" if suite in ("an_frequency", "an_frequency_fourcore10") else "auto",
                         analysis_methods="FORMAL_NAMES",
@@ -191,7 +198,13 @@ def validate_formal_result(case, method, value, an_gap="auto"):
     result's identity, status and vectors without repeating costly analysis.
     The row hash is an integrity check, not a cryptographic attestation.
     """
-    if method not in FORMAL_METHODS:
+    if method in ABLATIONS:
+        model = case["model"]
+        if (model["harvest_order"] != "HARVEST_BEFORE_DEBIT"
+                or model["release_floor_stage"] != "PRE_HARVEST"
+                or case["input_sha256"] != digest(model)):
+            raise ValueError("invalid ablation model or fingerprint")
+    if method not in FORMAL_METHODS and method not in ABLATIONS:
         return
 
     def require(condition, message):
@@ -211,6 +224,10 @@ def validate_formal_result(case, method, value, an_gap="auto"):
     seconds = value.get("solver_cpu_seconds")
     require(type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0,
             "invalid timing")
+    if method in ABLATIONS:
+        require(status in ("CERTIFIED", "NO_CERTIFICATE") and
+                result.get("mode") == method and result.get("case_hash") == case["input_sha256"],
+                "ablation mode or input mismatch")
     expected_status = result.get("status")
     if method == "RTA-AB-SEQ" and expected_status == "NO_CERTIFICATE_IN_THIS_FAMILY":
         expected_status = "NO_CERTIFICATE"
@@ -282,7 +299,7 @@ def evaluate(case, method, an_gap="auto"):
         raise ValueError("new energy timing required")
     if m["capacity"] is not None or m["background_power"] != 0:
         raise ValueError("unsupported storage/background model")
-    if method in FORMAL_METHODS:
+    if method in FORMAL_METHODS or method in ABLATIONS:
         # All six formal methods agree on the exact same input contract,
         # including explicit scale, strict priority and every-release floor.
         from experiments.same_slot import an_rta
@@ -295,8 +312,10 @@ def evaluate(case, method, an_gap="auto"):
     else:
         from experiments.same_slot import ab_rta
         engine_method = AB_ALIASES.get(method, method)
-        if engine_method in ("analytic", "flow"):
+        if engine_method in ("analytic", "flow") or method in ABLATIONS:
             result = ab_rta.analyze_case(case, bound=engine_method)
+            if method in ABLATIONS:
+                result.update(mode=method, case_hash=case["input_sha256"])
             status = result["status"]
         else:
             # Conservative translation already used by ab_rta.analyze_case.
@@ -330,7 +349,7 @@ def evaluate(case, method, an_gap="auto"):
                 raise ValueError("invalid first-unit vector")
     value = dict(status=status, result=result, response_bounds=response,
                  solver_cpu_seconds=seconds)
-    if method in FORMAL_METHODS:
+    if method in FORMAL_METHODS or method in ABLATIONS:
         value.update(first_bounds=first, scheduler=family)
         validate_formal_result(case, method, value, an_gap)
     return value
@@ -387,6 +406,14 @@ def checked_rows(path, cases, methods, an_gap="auto"):
                                                      if k != "row_sha256"})):
                     raise ValueError("invalid, changed or duplicate persisted result")
                 validate_formal_result(allowed[key], key[1], row, an_gap)
+                if key[1] in ABLATIONS and row["status"] == "CERTIFIED":
+                    # Rebuild witnesses from persisted evidence, including on resume.
+                    from . import ab_rta
+                    model = allowed[key]["model"]
+                    tasks = [ab_rta.Task(t["name"], t["C"], t["D"], t["T"], t["power"])
+                             for t in model["tasks"]]
+                    ab_rta.verify_certificate(tasks, model["processors"], model["beta"],
+                                              model["release_floor"], row["result"]["certificate"])
                 found[key] = compact_row(row)
     return found
 
@@ -436,6 +463,10 @@ def summarize(cases, methods, rows):
                     counts["unresolved"] += 1
                     continue
                 ca, cb = left["status"] == "CERTIFIED", right["status"] == "CERTIFIED"
+                if a == "full" and b in ABLATIONS and cb:
+                    if not ca or any(x > y for x, y in zip(left["response_bounds"],
+                                                            right["response_bounds"])):
+                        raise ValueError(f"ablation reversal: {c['case_id']} / {b}")
                 counts[(ca, cb)] += 1
                 timing_a.append(left["solver_cpu_seconds"])
                 timing_b.append(right["solver_cpu_seconds"])
