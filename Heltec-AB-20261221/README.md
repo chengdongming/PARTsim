@@ -4,7 +4,7 @@
 
 ## 下载和复算
 
-只查看报告和代码可下载第 1 包。复算全部表格需下载五包。[下载 SHA-256 清单](SHA256SUMS)。
+只查看报告和代码可下载第 1 包。复算全部表格使用第 1 至 5 包。逐时隙核查实验三可另取[第 6 至 8 包原始轨迹](traces/README.md)。[下载 SHA-256 清单](SHA256SUMS)。
 
 归档验证已通过。五包合并后，304 个文件通过校验，复算生成的 8 张正文表和 2 张附录表与归档 CSV 逐字节一致。
 
@@ -17,11 +17,11 @@
 |[AB-04-E2.zip](https://github.com/chengdongming/PARTsim/raw/refs/heads/archive/heltec-ab-20261221/Heltec-AB-20261221/AB-04-E2.zip)|data/E2，HV3E2Time 计时，HV3E2P22B 对应 987.csv，HV3E2Fix 对应 789.csv，配套串口记录|表 4、5，表 6、7 的单次开销|
 |[AB-05-E3.zip](https://github.com/chengdongming/PARTsim/raw/refs/heads/archive/heltec-ab-20261221/Heltec-AB-20261221/AB-05-E3.zip)|data/E3/753.csv，HV3AB3 三种决策方式的完整电流记录|表 8 的整板能耗|
 
-保留正式测量所用的原文件。调试固件、其他负载的复测、旧稿、编译产物和可由仿真程序再生成的逐时隙轨迹未收入。每个压缩包均从 AB2026 目录开始。解压至同一位置，合并同名目录。第 2 至 4 包使用 ZIP 的 BZIP2 压缩方式，推荐 7-Zip、WinRAR 或 Python。
+保留正式测量所用的原文件。调试固件、其他负载的复测、旧稿、编译产物未收入。前五个压缩包均从 AB2026 目录开始。解压至同一位置，合并同名目录。第 2 至 4 包使用 ZIP 的 BZIP2 压缩方式，推荐 7-Zip、WinRAR 或 Python。
 
 ## 用归档数据复算
 
-在五个 ZIP 所在目录打开终端，使用 Python 3.12 和全新输出目录。第一行解压全部五包，已解压时跳过。Windows 可将 python 换成 py。
+在前五个 ZIP 所在目录打开终端，使用 Python 3.12 和全新输出目录。第一行解压全部五包，已解压时跳过。Windows 可将 python 换成 py。
 
 ```bash
 python -c "import pathlib,zipfile; [zipfile.ZipFile(f).extractall('.') for f in pathlib.Path('.').glob('AB-0[1-5]-*.zip')]"
